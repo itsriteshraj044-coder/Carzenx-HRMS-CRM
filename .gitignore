@@ -1,0 +1,21 @@
+# Secrets - never commit
+.env
+.env.*
+!.env.example
+
+# Dependencies (installed by CI)
+/vendor/
+/node_modules/
+
+# Build output
+/dist/
+
+# Runtime data (lives only on the server)
+/storage/installed.lock
+/storage/setup.secret
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,46 @@
+<?php
+// slug => class. Resource routes (/slug, /slug/create, /slug/{id}, ...) are generated from this map.
+require_once __DIR__ . '/Definitions.php';
+
+use App\Resources as R;
+
+return [
+    'branches' => R\Branches::class,
+    'departments' => R\Departments::class,
+    'designations' => R\Designations::class,
+    'holidays' => R\Holidays::class,
+    'attendance-policies' => R\AttendancePolicies::class,
+    'shifts' => R\Shifts::class,
+    'leave-types' => R\LeaveTypes::class,
+    'document-types' => R\DocumentTypes::class,
+    'lead-sources' => R\LeadSources::class,
+    'expense-categories' => R\ExpenseCategories::class,
+    'kpis' => R\Kpis::class,
+    'onboarding-items' => R\OnboardingItems::class,
+    'letter-templates' => R\LetterTemplates::class,
+    'communication-templates' => R\CommunicationTemplates::class,
+    'statutory-rules' => R\StatutoryRules::class,
+    'pt-slabs' => R\PtSlabs::class,
+    'salary-advances' => R\SalaryAdvances::class,
+    'payroll-adjustments' => R\PayrollAdjustments::class,
+    'announcements' => R\Announcements::class,
+    'company-policies' => R\CompanyPolicies::class,
+    'loan-products' => R\LoanProducts::class,
+    'bank-partners' => R\BankPartners::class,
+    'bank-branches' => R\BankBranches::class,
+    'bank-products' => R\BankProducts::class,
+    'distributors' => R\Distributors::class,
+    'dsa-partners' => R\DsaPartners::class,
+    'dealers' => R\Dealers::class,
+    'customers' => R\Customers::class,
+    'vehicles' => R\Vehicles::class,
+    'rto-requests' => R\RtoRequests::class,
+    'jobs' => R\RecruitmentJobs::class,
+    'candidates' => R\Candidates::class,
+    'interviews' => R\Interviews::class,
+    'targets' => R\Targets::class,
+    'goals' => R\Goals::class,
+    'pips' => R\Pips::class,
+    'commission-rules' => R\CommissionRules::class,
+    'commission-slabs' => R\CommissionSlabs::class,
+];

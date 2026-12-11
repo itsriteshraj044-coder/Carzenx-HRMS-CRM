@@ -1,0 +1,42 @@
+# Carzenx Business Suite - public web root
+Options -Indexes -MultiViews
+DirectoryIndex index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # Force HTTPS (Hostinger terminates TLS; X-Forwarded-Proto may be set)
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https
+    RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Block dotfiles and any PHP other than the front controller
+    RewriteRule (^|/)\. - [F]
+    RewriteCond %{REQUEST_URI} !^/index\.php
+    RewriteRule \.(php|phtml|phar|php\d)$ - [F,NC]
+
+    # Route everything that is not a real static file to index.php
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [L,QSA]
+</IfModule>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    <FilesMatch "\.(css|js|woff2|png|jpg|jpeg|webp|svg|ico)$">
+        Header set Cache-Control "public, max-age=2592000"
+    </FilesMatch>
+</IfModule>
+
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/css application/javascript application/json image/svg+xml
+</IfModule>
+
+# PHP limits suitable for document uploads (honoured where Hostinger allows .htaccess php_value)
+<IfModule mod_php.c>
+    php_value upload_max_filesize 10M
+    php_value post_max_size 12M
+    php_flag display_errors off
+    php_flag expose_php off
+</IfModule>

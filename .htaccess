@@ -1,0 +1,12 @@
+# Root of the application (one level ABOVE the web root).
+# If your host cannot point the (sub)domain document root at /public, this file
+# forwards requests to /public and denies everything else. Nothing here is web-servable.
+Options -Indexes
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(app|config|database|storage|routes|vendor|cron|tests|docs|scripts|resources|node_modules)(/|$) - [F,L]
+    RewriteRule (^|/)\. - [F,L]
+    RewriteRule \.(env|sql|md|json|lock|log|sh|bak|zip)$ - [F,L,NC]
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

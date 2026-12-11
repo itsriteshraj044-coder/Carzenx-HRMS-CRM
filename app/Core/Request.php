@@ -16,8 +16,8 @@ final class Request
     public static function path(): string
     {
         $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
-        $base = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
-        if ($base !== '' && $base !== '/' && str_starts_with($uri, $base)) $uri = substr($uri, strlen($base));
+        $base = base_path_prefix();
+        if ($base !== '' && ($uri === $base || str_starts_with($uri, $base . '/'))) $uri = substr($uri, strlen($base));
         $uri = '/' . trim(rawurldecode($uri), '/');
         return $uri;
     }

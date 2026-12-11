@@ -17,7 +17,19 @@ function e(mixed $v): string
 function base_path_prefix(): string
 {
     if (PHP_SAPI === 'cli') return '';
-    $base = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+    return detect_base_path((string) ($_SERVER['SCRIPT_NAME'] ?? '/'), (string) ($_SERVER['REQUEST_URI'] ?? '/'));
+}
+
+/**
+ * URL prefix of the app. When the document root is the app folder (not public/), the root .htaccess
+ * forwards requests to public/index.php, so SCRIPT_NAME contains "/public" although the visible URLs
+ * do not - in that case the "/public" segment is dropped.
+ */
+function detect_base_path(string $scriptName, string $requestUri): string
+{
+    $base = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
+    $uri = parse_url($requestUri, PHP_URL_PATH) ?: '/';
+    if (str_ends_with($base, '/public') && $uri !== $base && !str_starts_with($uri, $base . '/')) $base = substr($base, 0, -7);
     return $base === '/' ? '' : $base;
 }
 

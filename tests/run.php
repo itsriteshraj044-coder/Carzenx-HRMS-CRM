@@ -129,5 +129,13 @@ t('resource permission keys exist', function () {
     foreach (App\Resources\Resource::registry() as $cls) { $r = new $cls(); foreach (['view', 'create', 'edit', 'delete'] as $a) ok(isset($all[$r->permission($a)]), $r->slug . ': ' . $r->permission($a)); }
 });
 
+echo "URL base path\n";
+t('doc root = app folder, root .htaccess forwards to public/', fn() => eq(detect_base_path('/public/index.php', '/login?x=1'), ''));
+t('opened as /public/... directly', fn() => eq(detect_base_path('/public/index.php', '/public/login'), '/public'));
+t('doc root = public/', fn() => eq(detect_base_path('/index.php', '/leads/5'), ''));
+t('app in a subfolder via root .htaccess', fn() => eq(detect_base_path('/suite/public/index.php', '/suite/login'), '/suite'));
+t('subfolder pointing at public/', fn() => eq(detect_base_path('/suite/index.php', '/suite/login'), '/suite'));
+t('/publicity is not the /public prefix', fn() => eq(detect_base_path('/public/index.php', '/publicity'), ''));
+
 echo "\n{$pass} passed, {$fail} failed\n";
 exit($fail ? 1 : 0);

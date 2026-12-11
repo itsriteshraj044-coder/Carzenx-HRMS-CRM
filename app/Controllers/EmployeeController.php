@@ -234,6 +234,7 @@ final class EmployeeController extends Controller
             'attendance' => DB::one("SELECT SUM(status IN ('present','on_duty')) AS present, SUM(status = 'half_day') AS half, SUM(is_late) AS late, SUM(status = 'leave') AS leaves FROM attendance WHERE employee_id = ? AND date >= ?", [$id, date('Y-m-01')]),
             'docTypes' => DB::pairs("SELECT id, name FROM document_types WHERE is_active = 1 AND applies_to IN ('employee','any') ORDER BY sort_order"),
             'roles' => DB::pairs("SELECT id, name FROM roles WHERE portal = 'staff' AND slug <> 'super_admin' ORDER BY name"),
+            'linkableUsers' => $e['user_id'] ? [] : self::linkableUsers(),
             'designations' => DB::pairs('SELECT id, name FROM designations WHERE deleted_at IS NULL ORDER BY name'),
             'branches' => Scope::allowedBranches(),
             'crumbs' => ['Employees' => '/employees', trim($e['first_name'] . ' ' . $e['last_name']) => null],
@@ -350,6 +351,28 @@ final class EmployeeController extends Controller
             Audit::log('lifecycle_' . $action, 'employees', $id, null, ['date' => $date, 'notes' => $notes]);
         });
         Response::success('Employee record updated.', '/employees/' . $id);
+    }
+
+    /** Staff logins (incl. the Super Admin) that are not yet linked to any employee profile. */
+    private static function linkableUsers(): array
+    {
+        return DB::pairs("SELECT u.id, CONCAT(u.name, ' (', u.email, ')') FROM users u LEFT JOIN employees e ON e.user_id = u.id
+            WHERE e.id IS NULL AND u.deleted_at IS NULL AND u.dsa_partner_id IS NULL AND u.dealer_id IS NULL ORDER BY u.name");
+    }
+
+    /** Links an EXISTING login (e.g. the Super Admin created by the installer) to this employee profile. Roles are unchanged. */
+    public function linkLogin(int $id): void
+    {
+        $e = $this->find($id);
+        if ($e['user_id']) throw ValidationException::one('user_id', 'This employee already has a login.');
+        $uid = Request::int('user_id');
+        if (!isset(self::linkableUsers()[$uid])) throw ValidationException::one('user_id', 'Select a login that is not linked to another employee.');
+        $user = DB::one('SELECT id, email FROM users WHERE id = ?', [$uid]);
+        DB::transaction(function () use ($e, $user, $id) {
+            DB::update('employees', ['user_id' => $user['id'], 'work_email' => $e['work_email'] ?: $user['email']], 'id = ?', [$id]);
+            Audit::log('link_login', 'employees', $id, null, ['user_id' => $user['id'], 'email' => $user['email']]);
+        });
+        Response::success('Login linked. That user now has My Workspace (attendance, leave, payslips).', '/employees/' . $id);
     }
 
     public function createLogin(int $id): void

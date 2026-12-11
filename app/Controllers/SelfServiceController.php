@@ -18,6 +18,7 @@ final class SelfServiceController extends Controller
 {
     public function index(): void
     {
+        if (!Auth::employeeId()) View::show('me/unlinked', ['title' => 'My workspace']);
         $emp = AttendanceService::employeeForUser();
         $eid = (int) $emp['id'];
         $uid = (int) Auth::id();

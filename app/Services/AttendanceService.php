@@ -53,7 +53,7 @@ final class AttendanceService
     public static function employeeForUser(): array
     {
         $eid = Auth::employeeId();
-        if (!$eid) throw ValidationException::one('employee', 'Your login is not linked to an employee profile. Contact HR.');
+        if (!$eid) throw ValidationException::one('employee', 'Your login is not linked to an employee profile. HR can link it: Employees → open the profile → "Link an existing login".');
         $emp = DB::one('SELECT * FROM employees WHERE id = ? AND deleted_at IS NULL', [$eid]);
         if (!$emp || in_array($emp['status'], ['resigned', 'terminated', 'exited', 'inactive'], true)) throw ValidationException::one('employee', 'Your employee profile is not active.');
         return $emp;

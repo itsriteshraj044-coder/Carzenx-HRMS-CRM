@@ -93,6 +93,7 @@ $router->group('', ['auth', 'portal:staff'], function ($r) {
     $r->post('/employees/{id}/delete', [C\EmployeeController::class, 'destroy'], ['perm:employees.delete']);
     $r->post('/employees/{id}/lifecycle', [C\EmployeeController::class, 'lifecycle'], ['perm:employees.lifecycle']);
     $r->post('/employees/{id}/login', [C\EmployeeController::class, 'createLogin'], ['perm:users.create']);
+    $r->post('/employees/{id}/link-login', [C\EmployeeController::class, 'linkLogin'], ['perm:users.create']);
     $r->post('/employees/{id}/onboarding/{item_id}', [C\EmployeeController::class, 'onboarding'], ['perm:employees.edit']);
     $r->post('/employees/{id}/qualifications', [C\EmployeeController::class, 'addQualification'], ['perm:employees.edit']);
     $r->post('/employees/{id}/experience', [C\EmployeeController::class, 'addExperience'], ['perm:employees.edit']);

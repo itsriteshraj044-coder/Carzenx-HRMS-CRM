@@ -243,6 +243,20 @@ step('audit log recorded sensitive actions without secrets', function () {
     if ((int) DB::value('SELECT COUNT(*) FROM audit_logs') === 0) throw new RuntimeException('no audit');
     eq((int) DB::value("SELECT COUNT(*) FROM audit_logs WHERE new_values LIKE '%Passw0rd%' OR new_values LIKE '%password_hash\":\"$%'"), 0);
 });
+step('existing logins can be linked to an employee profile (Super Admin -> My Workspace)', function () use ($ctx) {
+    as_($ctx['admin']);
+    eq(Auth::employeeId(), null, 'installer Super Admin starts without an employee profile');
+    $list = (new ReflectionMethod(App\Controllers\EmployeeController::class, 'linkableUsers'))->invoke(null);
+    eq(isset($list[$ctx['admin']]), true, 'Super Admin is offered for linking');
+    foreach (DB::column('SELECT user_id FROM employees WHERE user_id IS NOT NULL') as $linked) eq(isset($list[(int) $linked]), false, 'already-linked login not offered');
+    $branch = (int) DB::value('SELECT id FROM branches ORDER BY id LIMIT 1');
+    $eid = employee($ctx['admin'], 'Owner', $branch);
+    as_($ctx['admin']);
+    eq(Auth::employeeId(), $eid, 'linked login resolves to the employee');
+    eq(S\AttendanceService::employeeForUser()['id'], $eid);
+    $list = (new ReflectionMethod(App\Controllers\EmployeeController::class, 'linkableUsers'))->invoke(null);
+    eq(isset($list[$ctx['admin']]), false, 'linked login no longer offered');
+});
 step('database backup produces a gzip dump', function () use ($ctx) {
     as_($ctx['admin']);
     $id = S\BackupService::database();

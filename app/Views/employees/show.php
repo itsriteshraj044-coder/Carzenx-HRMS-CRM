@@ -50,7 +50,13 @@ if (can('recruitment.letters')) $actions .= btn_link('Generate letter', '/letter
       <form method="post" action="<?= e(url('/employees/' . $e['id'] . '/login')) ?>" data-ajax class="space-y-3"><?= csrf_field() ?>
         <?= form_field('email', ['label' => 'Login email', 'type' => 'email', 'required' => true, 'col' => 'full'], $e['work_email']) ?>
         <?= form_field('role_id', ['label' => 'Role', 'type' => 'select', 'required' => true, 'col' => 'full'], null, $roles) ?>
-        <button class="btn-primary w-full" type="submit"><?= icon('key-round') ?>Create login</button></form></div></div>
+        <button class="btn-primary w-full" type="submit"><?= icon('key-round') ?>Create login</button></form>
+      <?php if ($linkableUsers): ?>
+      <div class="my-4 flex items-center gap-2 text-xs text-ink-400"><span class="h-px flex-1 bg-ink-100 dark:bg-ink-800"></span>or<span class="h-px flex-1 bg-ink-100 dark:bg-ink-800"></span></div>
+      <form method="post" action="<?= e(url('/employees/' . $e['id'] . '/link-login')) ?>" data-ajax class="space-y-3"><?= csrf_field() ?>
+        <?= form_field('user_id', ['label' => 'Link an existing login', 'type' => 'select', 'required' => true, 'col' => 'full', 'help' => 'For logins that already exist, e.g. the Super Admin. Their role stays the same.'], null, $linkableUsers) ?>
+        <button class="btn-secondary w-full" type="submit"><?= icon('link') ?>Link login</button></form>
+      <?php endif; ?></div></div>
     <?php endif; ?>
     <?php if (can('employees.lifecycle') && !$self): ?>
     <div class="card"><div class="card-header"><h2 class="card-title">Lifecycle action</h2></div><div class="card-body">

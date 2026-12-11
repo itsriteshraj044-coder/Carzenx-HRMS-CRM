@@ -42,7 +42,7 @@ foreach ($files as $f) {
 }
 
 $prev = $argv[1] ?? '';
-if ($prev !== '' && !preg_match('/^0+$/', $prev) && preg_match('/^[0-9a-f]{7,40}$/i', $prev)) {
+if ($prev !== '' && !preg_match('/^0+$/', $prev) && preg_match('/^[0-9a-f]{7,64}$/i', $prev)) {
     $cmd = 'git -C ' . escapeshellarg($base) . ' diff --name-status ' . escapeshellarg($prev) . ' HEAD -- database/migrations 2>&1';
     exec($cmd, $out, $code);
     if ($code !== 0) {

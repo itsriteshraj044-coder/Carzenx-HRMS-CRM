@@ -17,7 +17,10 @@ final class CronController
     {
         $token = (string) Env::get('CRON_TOKEN', '');
         if (!RateLimiter::hit('cron:' . Request::ip(), 30, 600)) throw new HttpException(429);
-        if ($token === '' || strlen($token) < 20 || !hash_equals($token, Request::str('token'))) throw new HttpException(404);
+        // Prefer the X-Cron-Token header (stays out of web-server access logs); ?token= still works for hosts
+        // whose URL cron cannot send headers.
+        $sent = (string) ($_SERVER['HTTP_X_CRON_TOKEN'] ?? Request::str('token'));
+        if ($token === '' || strlen($token) < 20 || !hash_equals($token, $sent)) throw new HttpException(404);
         Response::json(['ok' => true, 'results' => CronService::run()]);
     }
 }

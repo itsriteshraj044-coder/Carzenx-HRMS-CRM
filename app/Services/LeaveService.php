@@ -33,73 +33,108 @@ final class LeaveService
         return $days;
     }
 
-    public static function balance(int $employeeId, int $leaveTypeId, ?int $fy = null): array
+    public static function balance(int $employeeId, int $leaveTypeId, ?int $fy = null, bool $lock = false): array
     {
         $fy ??= self::fyYear();
         self::ensureBalance($employeeId, $leaveTypeId, $fy);
-        $b = DB::one('SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?', [$employeeId, $leaveTypeId, $fy]);
-        $fyr = Settings::financialYear(sprintf('%04d-%02d-15', $fy, (int) Settings::get('company.fy_start_month', 4)));
+        // With $lock the row is read with FOR UPDATE (latest committed values, held until commit) so two
+        // approvals running at the same time cannot both spend the same balance.
+        $b = DB::one('SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?' . ($lock ? ' FOR UPDATE' : ''), [$employeeId, $leaveTypeId, $fy]);
+        $fyr = self::fyRange($fy);
         $pending = (float) DB::value("SELECT COALESCE(SUM(days), 0) FROM leave_requests WHERE employee_id = ? AND leave_type_id = ? AND status = 'pending' AND from_date BETWEEN ? AND ?",
             [$employeeId, $leaveTypeId, $fyr['start'], $fyr['end']]);
-        $available = (float) $b['opening'] + (float) $b['accrued'] + (float) $b['carried_forward'] + (float) $b['adjusted'] - (float) $b['used'];
-        return $b + ['available' => round($available, 2), 'pending' => $pending];
+        $projected = 0.0;
+        if (!self::carryForwardFinal($fy)) {
+            // The previous year is still running: show what would carry forward today (fixed once the year starts).
+            $type = DB::find('leave_types', $leaveTypeId);
+            if ($type) $projected = self::carryForwardFrom($employeeId, $type, $fy);
+        }
+        $available = (float) $b['opening'] + (float) $b['accrued'] + (float) $b['carried_forward'] + $projected + (float) $b['adjusted'] - (float) $b['used'];
+        return $b + ['available' => round($available, 2), 'pending' => $pending, 'projected_carry_forward' => $projected];
     }
 
-    /** Creates the balance row for the FY and credits accrual/carry-forward (idempotent). */
+    private static function fyRange(int $fy): array
+    {
+        return Settings::financialYear(sprintf('%04d-%02d-15', $fy, (int) Settings::get('company.fy_start_month', 4)));
+    }
+
+    /** Carry-forward into $fy is fixed only once that financial year has started (the previous one is over). */
+    private static function carryForwardFinal(int $fy): bool
+    {
+        return date('Y-m-d') >= self::fyRange($fy)['start'];
+    }
+
+    /** Days left in FY $fy-1 that may be carried into $fy (0 when the type does not carry forward). */
+    private static function carryForwardFrom(int $employeeId, array $type, int $fy): float
+    {
+        if (!(int) $type['carry_forward']) return 0.0;
+        $prev = DB::one('SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?', [$employeeId, $type['id'], $fy - 1]);
+        if (!$prev) return 0.0;
+        $left = (float) $prev['opening'] + (float) $prev['accrued'] + (float) $prev['carried_forward'] + (float) $prev['adjusted'] - (float) $prev['used'];
+        return round(max(0, $type['max_carry_forward'] !== null ? min($left, (float) $type['max_carry_forward']) : $left), 2);
+    }
+
+    /**
+     * Creates the balance row for the FY and credits accrual/carry-forward (idempotent). Each step runs in a
+     * transaction with the balance row locked, so cron and page views at the same moment cannot credit twice.
+     */
     public static function ensureBalance(int $employeeId, int $leaveTypeId, int $fy): void
     {
         $type = DB::find('leave_types', $leaveTypeId);
         if (!$type) return;
-        $row = DB::one('SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?', [$employeeId, $leaveTypeId, $fy]);
-        if (!$row) {
-            $cf = 0.0;
-            if ((int) $type['carry_forward']) {
-                $prev = DB::one('SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?', [$employeeId, $leaveTypeId, $fy - 1]);
-                if ($prev) {
-                    $left = (float) $prev['opening'] + (float) $prev['accrued'] + (float) $prev['carried_forward'] + (float) $prev['adjusted'] - (float) $prev['used'];
-                    $cf = max(0, $type['max_carry_forward'] !== null ? min($left, (float) $type['max_carry_forward']) : $left);
+        // Before crediting carry-forward, bring last year's accrual up to date (it may have had months left).
+        if ((int) $type['carry_forward'] && self::carryForwardFinal($fy) && DB::value('SELECT COUNT(*) FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?', [$employeeId, $leaveTypeId, $fy - 1])) {
+            self::accrue($employeeId, $type, $fy - 1, false);
+        }
+        self::accrue($employeeId, $type, $fy, true);
+    }
+
+    private static function accrue(int $employeeId, array $type, int $fy, bool $withCarryForward): void
+    {
+        $leaveTypeId = (int) $type['id'];
+        DB::transaction(function () use ($employeeId, $type, $leaveTypeId, $fy, $withCarryForward) {
+            DB::query('INSERT IGNORE INTO leave_balances (employee_id, leave_type_id, fy_start_year) VALUES (?, ?, ?)', [$employeeId, $leaveTypeId, $fy]);
+            $row = DB::one('SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ? FOR UPDATE', [$employeeId, $leaveTypeId, $fy]);
+            if ($withCarryForward && (int) $type['carry_forward'] && self::carryForwardFinal($fy) && (float) $row['carried_forward'] == 0.0
+                && !DB::value("SELECT COUNT(*) FROM leave_ledger WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ? AND entry_type = 'carry_forward'", [$employeeId, $leaveTypeId, $fy])) {
+                $cf = self::carryForwardFrom($employeeId, $type, $fy);
+                if ($cf > 0) {
+                    DB::query('UPDATE leave_balances SET carried_forward = ? WHERE id = ?', [$cf, $row['id']]);
+                    self::ledger($employeeId, $leaveTypeId, $fy, $cf, 'carry_forward', 'Carried forward from FY ' . ($fy - 1));
                 }
             }
-            DB::query('INSERT IGNORE INTO leave_balances (employee_id, leave_type_id, fy_start_year, carried_forward) VALUES (?, ?, ?, ?)', [$employeeId, $leaveTypeId, $fy, $cf]);
-            if ($cf > 0) self::ledger($employeeId, $leaveTypeId, $fy, $cf, 'carry_forward', 'Carried forward from FY ' . ($fy - 1));
-            $row = DB::one('SELECT * FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?', [$employeeId, $leaveTypeId, $fy]);
-        }
-        $quota = (float) $type['annual_quota'];
-        if ($quota <= 0 || $type['accrual'] === 'none') return;
-        $emp = DB::one('SELECT joining_date, gender FROM employees WHERE id = ?', [$employeeId]);
-        if ($type['gender_restriction'] !== 'any' && ($emp['gender'] ?? '') !== $type['gender_restriction']) return;
-        $fyInfo = Settings::financialYear(sprintf('%04d-%02d-15', $fy, (int) Settings::get('company.fy_start_month', 4)));
-        if ($type['accrual'] === 'annual') {
-            if ($row['last_accrual_month'] === null) {
-                // Pro-rate for employees who join mid-year.
-                $credit = $quota;
-                if ($emp && $emp['joining_date'] > $fyInfo['start']) {
-                    $monthsLeft = max(0, 12 - (int) floor((strtotime($emp['joining_date']) - strtotime($fyInfo['start'])) / (86400 * 30.44)));
-                    $credit = round($quota * $monthsLeft / 12 * 2) / 2;
+            $quota = (float) $type['annual_quota'];
+            if ($quota <= 0 || $type['accrual'] === 'none') return;
+            $emp = DB::one('SELECT joining_date, gender FROM employees WHERE id = ?', [$employeeId]);
+            if ($type['gender_restriction'] !== 'any' && ($emp['gender'] ?? '') !== $type['gender_restriction']) return;
+            $fyInfo = self::fyRange($fy);
+            if ($type['accrual'] === 'annual') {
+                if ($row['last_accrual_month'] === null) {
+                    // Pro-rate for employees who join mid-year.
+                    $credit = $quota;
+                    if ($emp && $emp['joining_date'] > $fyInfo['start']) {
+                        $monthsLeft = max(0, 12 - (int) floor((strtotime($emp['joining_date']) - strtotime($fyInfo['start'])) / (86400 * 30.44)));
+                        $credit = round($quota * $monthsLeft / 12 * 2) / 2;
+                    }
+                    DB::query('UPDATE leave_balances SET accrued = accrued + ?, last_accrual_month = ? WHERE id = ?', [$credit, 'annual', $row['id']]);
+                    if ($credit > 0) self::ledger($employeeId, $leaveTypeId, $fy, $credit, 'accrual', 'Annual credit');
                 }
-                DB::query('UPDATE leave_balances SET accrued = accrued + ?, last_accrual_month = ? WHERE id = ?', [$credit, 'annual', $row['id']]);
-                if ($credit > 0) self::ledger($employeeId, $leaveTypeId, $fy, $credit, 'accrual', 'Annual credit');
+                return;
             }
-            return;
-        }
-        // monthly accrual up to the current month (or FY end)
-        $monthly = $quota / 12;
-        $last = $row['last_accrual_month'];
-        $cursor = $last && $last !== 'annual' ? date('Y-m-01', strtotime($last . '-01 +1 month')) : $fyInfo['start'];
-        if ($emp && $emp['joining_date'] > $cursor) $cursor = date('Y-m-01', strtotime($emp['joining_date']));
-        $limit = min(date('Y-m-01'), date('Y-m-01', strtotime($fyInfo['end'])));
-        $credit = 0.0;
-        $lastMonth = null;
-        while ($cursor <= $limit) {
-            $credit += $monthly;
-            $lastMonth = substr($cursor, 0, 7);
-            $cursor = date('Y-m-01', strtotime($cursor . ' +1 month'));
-        }
-        if ($lastMonth) {
-            $credit = round($credit, 2);
-            DB::query('UPDATE leave_balances SET accrued = accrued + ?, last_accrual_month = ? WHERE id = ?', [$credit, $lastMonth, $row['id']]);
-            self::ledger($employeeId, $leaveTypeId, $fy, $credit, 'accrual', 'Monthly accrual to ' . $lastMonth);
-        }
+            // Monthly accrual up to the current month (or FY end). The running total is rounded, not each
+            // month, so twelve months always add up to exactly the annual quota.
+            $start = $fyInfo['start'];
+            if ($emp && $emp['joining_date'] > $start) $start = date('Y-m-01', strtotime($emp['joining_date']));
+            $startYm = substr($start, 0, 7);
+            $months = static fn(?string $upTo): int => $upTo === null || $upTo < $startYm ? 0
+                : ((int) substr($upTo, 0, 4) - (int) substr($startYm, 0, 4)) * 12 + (int) substr($upTo, 5, 2) - (int) substr($startYm, 5, 2) + 1;
+            $last = $row['last_accrual_month'] !== 'annual' ? $row['last_accrual_month'] : null;
+            $limit = substr(min(date('Y-m-01'), date('Y-m-01', strtotime($fyInfo['end']))), 0, 7);
+            if ($limit < $startYm || ($last !== null && $last >= $limit)) return;
+            $credit = round(round($quota * $months($limit) / 12, 2) - round($quota * $months($last) / 12, 2), 2);
+            DB::query('UPDATE leave_balances SET accrued = accrued + ?, last_accrual_month = ? WHERE id = ?', [$credit, $limit, $row['id']]);
+            if ($credit != 0.0) self::ledger($employeeId, $leaveTypeId, $fy, $credit, 'accrual', 'Monthly accrual to ' . $limit);
+        });
     }
 
     public static function ledger(int $emp, int $type, int $fy, float $change, string $entry, string $reason, ?int $requestId = null): void
@@ -120,6 +155,8 @@ final class LeaveService
             throw ValidationException::one('from_date', "This leave type needs {$type['min_notice_days']} days' notice.");
         }
         $days = self::countDays($emp, $d['from_date'], $d['to_date'], $d['from_session'], $d['to_session']);
+        // Serialise requests of one employee (double submit / two tabs) so the overlap and balance checks hold.
+        DB::query('SELECT id FROM employees WHERE id = ? FOR UPDATE', [$emp['id']]);
         if ($days <= 0) throw ValidationException::one('from_date', 'The selected dates fall on weekly offs or holidays.');
         if ($type['attachment_after_days'] !== null && $days > (float) $type['attachment_after_days'] && !$fileId) throw ValidationException::one('attachment', 'An attachment is required for this many days.');
         // Overlap prevention
@@ -153,9 +190,15 @@ final class LeaveService
             if ((int) $lr['employee_id'] === (int) Auth::employeeId() && !Auth::isSuper()) throw ValidationException::one('decision', 'You cannot approve your own leave.');
             $type = DB::find('leave_types', (int) $lr['leave_type_id']);
             $fy = self::fyYear($lr['from_date']);
+            if ($decision === 'approve' && in_array($lr['status'], ['pending', 'cancel_requested'], true)) {
+                // Approving (or cancelling) leave changes paid days; not allowed once that month's payroll is final.
+                $locked = DB::value("SELECT COUNT(*) FROM payroll p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE p.employee_id = ? AND r.status IN ('approved','locked','paid') AND p.month BETWEEN ? AND ?",
+                    [$lr['employee_id'], date('Y-m-01', strtotime($lr['from_date'])), date('Y-m-01', strtotime($lr['to_date']))]);
+                if ($locked) throw ValidationException::one('decision', 'Payroll covering these dates is already approved. Reject this request, or ask HR to settle it as a payroll adjustment.');
+            }
             if ($decision === 'approve' && $lr['status'] === 'pending') {
+                $bal = self::balance((int) $lr['employee_id'], (int) $lr['leave_type_id'], $fy, true);
                 if ((int) $type['is_paid'] && !(int) $type['allow_negative']) {
-                    $bal = self::balance((int) $lr['employee_id'], (int) $lr['leave_type_id'], $fy);
                     if ((float) $lr['days'] > $bal['available']) throw ValidationException::one('decision', 'Insufficient leave balance to approve.');
                 }
                 DB::query('UPDATE leave_balances SET used = used + ? WHERE employee_id = ? AND leave_type_id = ? AND fy_start_year = ?', [$lr['days'], $lr['employee_id'], $lr['leave_type_id'], $fy]);

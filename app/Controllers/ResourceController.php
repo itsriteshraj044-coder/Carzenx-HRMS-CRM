@@ -85,6 +85,7 @@ final class ResourceController
     {
         $r = $this->resource($slug, 'create');
         $data = Validator::validate(Request::all(), $r->rules(), $r->labels());
+        $r->assertRelations($data, null);
         $data = $r->beforeSave($data, null);
         $id = DB::transaction(function () use ($r, $data) {
             $cols = $r->toColumns($data);
@@ -121,6 +122,7 @@ final class ResourceController
         $r = $this->resource($slug, 'edit');
         $row = $this->findRow($r, $id);
         $data = Validator::validate(Request::all() + ['id' => $id], $r->rules($row), $r->labels());
+        $r->assertRelations($data, $row);
         $data = $r->beforeSave($data, $row);
         DB::transaction(function () use ($r, $data, $row, $id) {
             $cols = $r->toColumns($data);

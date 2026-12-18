@@ -23,6 +23,36 @@ final class PayrollService
         return DB::one('SELECT * FROM employee_salary_structures WHERE employee_id = ? AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?) ORDER BY effective_from DESC, id DESC LIMIT 1', [$employeeId, $monthEnd, $monthStart]);
     }
 
+    /**
+     * Salary structure to pay a month with. When the structure changes inside the month (revision, or a
+     * structure that ends mid-month) every pay component is weighted by the calendar days each version was
+     * in effect, instead of paying the whole month at the newest rate. Flags, TDS and the overtime rate come
+     * from the newest version.
+     */
+    public static function monthStructure(int $employeeId, string $monthStart): ?array
+    {
+        $monthEnd = date('Y-m-t', strtotime($monthStart));
+        $rows = DB::all('SELECT * FROM employee_salary_structures WHERE employee_id = ? AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?) ORDER BY effective_from ASC, id ASC', [$employeeId, $monthEnd, $monthStart]);
+        if (count($rows) <= 1) return $rows[0] ?? null;
+        $days = [];
+        for ($d = $monthStart; $d <= $monthEnd; $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
+            $owner = null;
+            foreach ($rows as $i => $r) if ($r['effective_from'] <= $d && ($r['effective_to'] === null || $r['effective_to'] >= $d)) $owner = $i; // newest version wins
+            if ($owner !== null) $days[$owner] = ($days[$owner] ?? 0) + 1;
+        }
+        $latest = $rows[array_key_last($rows)];
+        if (count($days) <= 1) return $rows[array_key_first($days)] ?? $latest;
+        $covered = (string) array_sum($days);
+        $blend = $latest;
+        foreach (['basic', 'hra', 'conveyance', 'special_allowance', 'other_earnings', 'other_deductions'] as $k) {
+            $num = '0';
+            foreach ($days as $i => $n) $num = M::add($num, M::mul($rows[$i][$k], (string) $n));
+            $blend[$k] = M::div($num, $covered, 6);
+        }
+        $blend['_proration'] = 'Salary revised in month, pro-rated by days: ' . implode(', ', array_map(fn($i, $n) => 'structure #' . $rows[$i]['id'] . ' × ' . $n . 'd', array_keys($days), $days));
+        return $blend;
+    }
+
     private static function rule(string $type, string $month, ?string $state = null): ?array
     {
         $sql = 'SELECT * FROM statutory_rules WHERE rule_type = ? AND is_active = 1 AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)';
@@ -55,7 +85,7 @@ final class PayrollService
             $count = 0;
             $skipped = [];
             foreach (DB::all($sql, $params) as $emp) {
-                $struct = self::structureFor((int) $emp['id'], $month);
+                $struct = self::monthStructure((int) $emp['id'], $month);
                 if (!$struct) { $skipped[] = $emp['employee_code']; continue; }
                 self::compute($runId, $emp, $struct, $month);
                 $count++;
@@ -96,7 +126,7 @@ final class PayrollService
         $other = M::add($other, $adj['other_earning']);
         $gross = M::add($basic, $hra, $conv, $special, $other, $otPay, $incentives, $adj['bonus']);
 
-        $snap = [];
+        $snap = isset($st['_proration']) ? [$st['_proration']] : [];
         $pfE = $pfR = $esiE = $esiR = $pt = '0';
         if ((int) $st['pf_applicable'] && ($r = self::rule('pf', $month))) {
             $base = $r['wage_base'] === 'gross' ? $gross : $basic;
@@ -106,10 +136,13 @@ final class PayrollService
             $snap[] = "PF rule #{$r['id']} ({$r['employee_rate']}%/{$r['employer_rate']}% on " . M::format($base) . ')';
         } elseif ((int) $st['pf_applicable']) $snap[] = 'PF applicable but no active PF rule for this month';
         if ((int) $st['esi_applicable'] && ($r = self::rule('esi', $month))) {
-            if ($r['wage_ceiling'] === null || M::cmp($gross, $r['wage_ceiling']) <= 0) {
+            // Coverage is tested on regular wages; overtime and bonus do not push an employee out of ESI.
+            $coverageWage = M::sub(M::sub($gross, $otPay), $adj['bonus']);
+            if ($r['wage_ceiling'] === null || M::cmp($coverageWage, $r['wage_ceiling']) <= 0) {
                 $base = $r['wage_base'] === 'basic' ? $basic : $gross;
-                $esiE = M::round(M::pct($base, $r['employee_rate'] ?? 0), 0);
-                $esiR = M::round(M::pct($base, $r['employer_rate'] ?? 0), 0);
+                // ESIC rounds contributions up to the next higher rupee.
+                $esiE = M::ceil(M::pct($base, $r['employee_rate'] ?? 0));
+                $esiR = M::ceil(M::pct($base, $r['employer_rate'] ?? 0));
                 $snap[] = "ESI rule #{$r['id']} ({$r['employee_rate']}%/{$r['employer_rate']}%)";
             } else $snap[] = "ESI rule #{$r['id']} not applied: gross above threshold";
         }
@@ -182,9 +215,16 @@ final class PayrollService
             $run = DB::one('SELECT * FROM payroll_runs WHERE id = ? FOR UPDATE', [$runId]);
             if (!$run || $run['status'] !== 'draft') throw ValidationException::one('status', 'Only draft payroll can be approved.');
             if ((int) $run['employee_count'] === 0) throw ValidationException::one('status', 'This run has no employees.');
+            // Maker-checker: the person who generated the run cannot also approve it.
+            if ((int) $run['generated_by'] === Auth::id() && !Auth::isSuper()) throw ValidationException::one('status', 'A different user must approve payroll that you generated.');
             DB::query("UPDATE payroll_adjustments SET status = 'applied' WHERE payroll_id IN (SELECT id FROM payroll WHERE payroll_run_id = ?)", [$runId]);
             foreach (DB::all("SELECT pi.source_id, pi.amount FROM payroll_items pi JOIN payroll p ON p.id = pi.payroll_id WHERE p.payroll_run_id = ? AND pi.source_type = 'salary_advance'", [$runId]) as $it) {
-                DB::query("UPDATE salary_advances SET recovered_amount = recovered_amount + ?, status = IF(recovered_amount + ? >= amount, 'closed', status) WHERE id = ?", [$it['amount'], $it['amount'], $it['source_id']]);
+                // Another run approved since this draft was generated may already have recovered part of the advance.
+                $sa = DB::one('SELECT * FROM salary_advances WHERE id = ? FOR UPDATE', [$it['source_id']]);
+                if (!$sa || M::cmp($it['amount'], M::sub($sa['amount'], $sa['recovered_amount'])) > 0) {
+                    throw ValidationException::one('status', 'Advance/loan #' . $it['source_id'] . ' has less left to recover than this draft deducts (another payroll was approved meanwhile). Regenerate this draft, then approve.');
+                }
+                DB::query("UPDATE salary_advances SET recovered_amount = recovered_amount + ?, status = IF(recovered_amount >= amount, 'closed', status) WHERE id = ?", [$it['amount'], $it['source_id']]);
             }
             DB::update('payroll_runs', ['status' => 'approved', 'approved_by' => Auth::id(), 'approved_at' => date('Y-m-d H:i:s')], 'id = ?', [$runId]);
             Audit::log('approve', 'payroll', $runId, ['status' => 'draft'], ['status' => 'approved']);

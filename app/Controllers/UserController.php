@@ -42,6 +42,10 @@ final class UserController extends Controller
     {
         $slugs = DB::column('SELECT r.slug FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?', [$u['id']]);
         if (in_array('super_admin', $slugs, true) && !Auth::isSuper()) throw new HttpException(403, 'Only a Super Admin can manage Super Admin accounts.');
+        if (!Auth::isSuper()) {
+            $held = array_map('intval', DB::column('SELECT role_id FROM user_roles WHERE user_id = ?', [$u['id']]));
+            if (array_diff($held, Auth::grantableRoleIds())) throw new HttpException(403, 'This login has more access than yours. Ask a Super Admin to manage it.');
+        }
         if (Auth::scope() !== 'company' && $u['branch_id'] && !in_array((int) $u['branch_id'], Auth::branchIds(), true)) throw new HttpException(404);
     }
 
@@ -66,7 +70,8 @@ final class UserController extends Controller
 
     private function roleOptions(): array
     {
-        return DB::pairs('SELECT id, CONCAT(name, IF(portal <> "staff", CONCAT(" (", portal, " portal)"), "")) FROM roles' . (Auth::isSuper() ? '' : " WHERE slug <> 'super_admin'") . ' ORDER BY name');
+        $ids = Auth::grantableRoleIds() ?: [0];
+        return DB::pairs('SELECT id, CONCAT(name, IF(portal <> "staff", CONCAT(" (", portal, " portal)"), "")) FROM roles WHERE id IN (' . DB::in($ids) . ') ORDER BY name', $ids);
     }
 
     private function form_(?array $u): void
@@ -94,6 +99,17 @@ final class UserController extends Controller
     {
         $d = Validator::validate(Request::all(), ['name' => 'required|len:150', 'email' => 'required|email|len:190|unique:users,email,' . ($u['id'] ?? ''), 'mobile' => 'nullable|mobile', 'branch_id' => 'nullable|int', 'dsa_partner_id' => 'nullable|int|exists:dsa_partners', 'dealer_id' => 'nullable|int|exists:dealers']);
         $roles = array_values(array_intersect(array_map('intval', Request::arr('roles')), array_map('intval', array_keys($this->roleOptions()))));
+        if ($u && (int) $u['id'] === Auth::id() && !Auth::isSuper()) {
+            // Nobody changes their own roles or branch access; another administrator must do it.
+            $current = array_map('intval', DB::column('SELECT role_id FROM user_roles WHERE user_id = ?', [$u['id']]));
+            sort($current);
+            $sorted = $roles;
+            sort($sorted);
+            if ($sorted !== $current) throw ValidationException::one('roles', 'You cannot change your own roles. Ask another administrator.');
+            $ownBranches = array_map('intval', DB::column('SELECT branch_id FROM user_branches WHERE user_id = ?', [$u['id']]));
+            $d['branch_id'] = $u['branch_id'];
+            return [$d, $roles, $ownBranches];
+        }
         if (!$roles) throw ValidationException::one('roles', 'Select at least one role.');
         $portals = DB::column('SELECT DISTINCT portal FROM roles WHERE id IN (' . DB::in($roles) . ')', $roles);
         if (count($portals) > 1) throw ValidationException::one('roles', 'Do not mix staff roles with partner portal roles on one login.');

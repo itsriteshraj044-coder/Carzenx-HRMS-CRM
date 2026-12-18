@@ -75,6 +75,29 @@ final class Auth
         return isset($u['permissions'][$permission]);
     }
 
+    /**
+     * Role ids the current user may hand out (or hold power over). A non-super user can grant a role only
+     * when every permission of that role is one they hold themselves and its data scope is not wider than
+     * theirs, so nobody can create or edit a login that is more powerful than their own.
+     */
+    public static function grantableRoleIds(): array
+    {
+        $u = self::user();
+        if (!$u) return [];
+        $roles = DB::all('SELECT id, slug, data_scope FROM roles');
+        if ($u['is_super']) return array_map('intval', array_column($roles, 'id'));
+        $perms = [];
+        foreach (DB::all('SELECT rp.role_id, p.`key` FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id') as $r) $perms[(int) $r['role_id']][] = $r['key'];
+        $myRank = self::SCOPE_RANK[$u['data_scope']] ?? 1;
+        $out = [];
+        foreach ($roles as $r) {
+            if ($r['slug'] === 'super_admin' || (self::SCOPE_RANK[$r['data_scope']] ?? 4) > $myRank) continue;
+            foreach ($perms[(int) $r['id']] ?? [] as $k) if (!isset($u['permissions'][$k])) continue 2;
+            $out[] = (int) $r['id'];
+        }
+        return $out;
+    }
+
     public static function authorize(string $permission): void
     {
         if (!self::can($permission)) throw new HttpException(403);

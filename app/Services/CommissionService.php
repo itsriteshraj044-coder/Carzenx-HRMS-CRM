@@ -169,16 +169,25 @@ final class CommissionService
         });
     }
 
+    /**
+     * Adjustment amounts are before TDS (they change the commission earned); TDS is recalculated on the
+     * adjusted gross when the adjustment is approved. A reversal takes the adjusted gross to zero.
+     */
     public static function requestAdjustment(int $id, string $type, string $amount, string $reason): int
     {
-        $c = DB::find('commissions', $id) ?? throw new \App\Core\HttpException(404);
-        if (in_array($c['status'], ['reversed', 'cancelled'], true)) throw ValidationException::one('amount', 'This commission is already reversed / cancelled.');
-        if ($c['status'] === 'in_payout') throw ValidationException::one('amount', 'Remove the commission from its pending payout (cancel the payout) before adjusting.');
-        if (DB::value("SELECT COUNT(*) FROM commission_adjustments WHERE commission_id = ? AND status = 'pending'", [$id])) throw ValidationException::one('amount', 'An adjustment is already awaiting approval.');
-        if ($type === 'reversal') $amount = M::sub('0', M::add($c['net_amount'], '0'));
-        if (M::isZero($amount)) throw ValidationException::one('amount', 'Adjustment amount cannot be zero.');
-        if (M::cmp(M::add($c['net_amount'], $amount), 0) < 0 && $type !== 'clawback') throw ValidationException::one('amount', 'Use a clawback to take the commission below zero.');
-        $aid = DB::insert('commission_adjustments', ['commission_id' => $id, 'type' => $type, 'amount' => $amount, 'reason' => $reason, 'status' => 'pending', 'created_by' => Auth::id()]);
+        [$aid, $c, $amount] = DB::transaction(function () use ($id, $type, $amount, $reason) {
+            // Row lock: two clicks / two users cannot both create a pending adjustment.
+            $c = DB::one('SELECT * FROM commissions WHERE id = ? FOR UPDATE', [$id]) ?? throw new \App\Core\HttpException(404);
+            if (in_array($c['status'], ['reversed', 'cancelled'], true)) throw ValidationException::one('amount', 'This commission is already reversed / cancelled.');
+            if ($c['status'] === 'in_payout') throw ValidationException::one('amount', 'Remove the commission from its pending payout (cancel the payout) before adjusting.');
+            if (DB::value("SELECT COUNT(*) FROM commission_adjustments WHERE commission_id = ? AND status = 'pending'", [$id])) throw ValidationException::one('amount', 'An adjustment is already awaiting approval.');
+            $adjustedGross = M::add($c['gross_amount'], $c['adjustments_total']);
+            if ($type === 'reversal') $amount = M::sub('0', $adjustedGross);
+            if (M::isZero($amount)) throw ValidationException::one('amount', 'Adjustment amount cannot be zero.');
+            if (M::cmp(M::add($adjustedGross, $amount), 0) < 0 && $type !== 'clawback') throw ValidationException::one('amount', 'Use a clawback to take the commission below zero.');
+            $aid = DB::insert('commission_adjustments', ['commission_id' => $id, 'type' => $type, 'amount' => $amount, 'reason' => $reason, 'status' => 'pending', 'created_by' => Auth::id()]);
+            return [$aid, $c, $amount];
+        });
         Notifier::toPermission('commissions.approve', 'approval_pending', 'Commission ' . $type . ' awaiting approval', $c['commission_no'] . ': ' . M::format($amount), '/commissions/' . $id);
         Audit::log('adjustment_request', 'commissions', $id, null, ['type' => $type, 'amount' => $amount, 'reason' => $reason]);
         return $aid;
@@ -191,15 +200,21 @@ final class CommissionService
             if ($a['status'] !== 'pending') throw ValidationException::one('_', 'Already reviewed.');
             if ((int) $a['created_by'] === Auth::id() && !Auth::isSuper()) throw ValidationException::one('_', 'A different user must approve this adjustment.');
             $c = DB::one('SELECT * FROM commissions WHERE id = ? FOR UPDATE', [$a['commission_id']]);
+            // The commission may have been put into a payout after the adjustment was requested; approving now
+            // would let that payout pay the old amount.
+            if ($approve && $c['status'] === 'in_payout') throw ValidationException::one('_', 'This commission is in a pending payout. Cancel that payout (or wait until it is paid) before approving the adjustment.');
             DB::update('commission_adjustments', ['status' => $approve ? 'approved' : 'rejected', 'approved_by' => Auth::id(), 'approved_at' => date('Y-m-d H:i:s')], 'id = ?', [$adjId]);
             if ($approve) {
                 $adjTotal = M::add($c['adjustments_total'], $a['amount']);
-                $net = M::add(M::sub($c['gross_amount'], $c['tds_amount']), $adjTotal);
+                $adjustedGross = M::add($c['gross_amount'], $adjTotal);
+                // TDS follows the adjusted gross (an upward adjustment is taxed like the original commission).
+                $tds = $c['direction'] === 'payable' && M::cmp($adjustedGross, 0) > 0 ? M::pct($adjustedGross, $c['tds_percent']) : '0';
+                $net = M::sub($adjustedGross, $tds);
                 $status = $c['status'];
                 if ($a['type'] === 'reversal') $status = M::isZero(self::paidOut((int) $c['id'])) ? 'reversed' : 'approved'; // paid reversals become a clawback in the next payout
                 elseif ($c['direction'] === 'payable' && in_array($c['status'], ['paid'], true) && !M::isZero(M::sub($net, self::paidOut((int) $c['id'])))) $status = 'approved'; // outstanding delta goes to the next payout
                 elseif ($c['direction'] === 'receivable' && in_array($c['status'], ['received', 'partially_received'], true)) $status = M::cmp($c['received_amount'], $net) >= 0 ? 'received' : 'partially_received';
-                DB::update('commissions', ['adjustments_total' => $adjTotal, 'net_amount' => $net, 'status' => $status], 'id = ?', [$c['id']]);
+                DB::update('commissions', ['adjustments_total' => $adjTotal, 'tds_amount' => $tds, 'net_amount' => $net, 'status' => $status], 'id = ?', [$c['id']]);
             }
             Audit::log($approve ? 'adjustment_approved' : 'adjustment_rejected', 'commissions', (int) $c['id'], null, ['adjustment' => $adjId, 'amount' => $a['amount'], 'remarks' => $remarks]);
         });

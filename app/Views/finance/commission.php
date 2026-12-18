@@ -41,7 +41,7 @@ echo page_header($c['commission_no'] . ' · ' . $c['party_name'], $parties[$c['p
       <?php if (can('commissions.adjust') && !in_array($c['status'], ['reversed', 'cancelled'], true)): ?>
         <form method="post" action="<?= e(url('/commissions/' . $c['id'] . '/adjust')) ?>" data-ajax data-on-success="reload" class="space-y-3 border-t border-ink-100 pt-3 dark:border-ink-800"><?= csrf_field() ?>
           <?= form_field('type', ['label' => 'Type', 'type' => 'select', 'required' => true, 'col' => 'full', 'options' => ['adjustment' => 'Adjustment (+/−)', 'clawback' => 'Clawback', 'reversal' => 'Full reversal']]) ?>
-          <?= form_field('amount', ['label' => 'Amount (negative reduces)', 'type' => 'decimal', 'col' => 'full', 'show_when' => 'type=adjustment,clawback']) ?>
+          <?= form_field('amount', ['label' => 'Amount before TDS (negative reduces)', 'type' => 'decimal', 'col' => 'full', 'show_when' => 'type=adjustment,clawback']) ?>
           <?= form_field('reason', ['label' => 'Reason', 'type' => 'textarea', 'required' => true, 'col' => 'full', 'rows' => 2]) ?>
           <button class="btn-secondary w-full" type="submit">Submit for approval</button></form>
       <?php endif; ?>

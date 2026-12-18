@@ -195,6 +195,7 @@ final class PayrollController extends Controller
     public function saveSalary(int $id): void
     {
         Scope::assert('employees', $id, self::EMP_SCOPE);
+        $this->denySelf($id, 'basic', 'change the salary structure');
         $d = Validator::validate(Request::all(), ['effective_from' => 'required|date', 'ctc_annual' => 'nullable|money', 'basic' => 'required|money', 'hra' => 'required|money', 'conveyance' => 'required|money', 'special_allowance' => 'required|money',
             'other_earnings' => 'required|money', 'other_deductions' => 'required|money', 'tds_monthly' => 'required|money', 'overtime_hourly_rate' => 'nullable|money', 'pf_applicable' => 'bool', 'esi_applicable' => 'bool', 'pt_applicable' => 'bool', 'notes' => 'nullable|len:500']);
         $locked = DB::value("SELECT MAX(p.month) FROM payroll p JOIN payroll_runs r ON r.id = p.payroll_run_id WHERE p.employee_id = ? AND r.status IN ('approved','locked','paid')", [$id]);

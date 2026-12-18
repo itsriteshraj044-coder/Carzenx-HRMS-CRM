@@ -79,12 +79,14 @@ final class LeaveController extends Controller
     public function cancel(int $id): void
     {
         $lr = DB::one('SELECT * FROM leave_requests WHERE id = ? AND employee_id = ?', [$id, Auth::employeeId()]) ?? throw new HttpException(404);
+        // Conditional updates: if the approver acted on the request meanwhile, nothing changes and the user is told.
+        $changed = 'This request was just actioned by your approver. Refresh the page and try again.';
         if ($lr['status'] === 'pending') {
-            DB::update('leave_requests', ['status' => 'cancelled', 'cancel_reason' => Request::str('reason') ?: null], 'id = ?', [$id]);
+            if (!DB::update('leave_requests', ['status' => 'cancelled', 'cancel_reason' => Request::str('reason') ?: null], "id = ? AND status = 'pending'", [$id])) throw ValidationException::one('reason', $changed);
             $msg = 'Leave request cancelled.';
         } elseif ($lr['status'] === 'approved') {
             if (Request::str('reason') === '') throw ValidationException::one('reason', 'Give a reason for cancellation.');
-            DB::update('leave_requests', ['status' => 'cancel_requested', 'cancel_reason' => Request::str('reason')], 'id = ?', [$id]);
+            if (!DB::update('leave_requests', ['status' => 'cancel_requested', 'cancel_reason' => Request::str('reason')], "id = ? AND status = 'approved'", [$id])) throw ValidationException::one('reason', $changed);
             $mgr = Notifier::managerUserOf((int) $lr['employee_id']);
             if ($mgr) Notifier::send($mgr, 'leave', 'Leave cancellation requested', fmt_date($lr['from_date']) . ' – ' . fmt_date($lr['to_date']), '/leave/' . $id);
             else Notifier::toPermission('leave.approve', 'leave', 'Leave cancellation requested', fmt_date($lr['from_date']) . ' – ' . fmt_date($lr['to_date']), '/leave/' . $id);
@@ -202,6 +204,7 @@ final class LeaveController extends Controller
     {
         $d = Validator::validate(Request::all(), ['employee_id' => 'required|int', 'leave_type_id' => 'required|int|exists:leave_types', 'days' => 'required|decimal', 'reason' => 'required|len:255', 'fy' => 'required|int']);
         Scope::assert('employees', (int) $d['employee_id'], self::EMP_SCOPE);
+        $this->denySelf((int) $d['employee_id'], 'employee_id', 'adjust the leave balance');
         if ((float) $d['days'] == 0.0) throw ValidationException::one('days', 'Enter a non-zero adjustment.');
         DB::transaction(function () use ($d) {
             LeaveService::ensureBalance((int) $d['employee_id'], (int) $d['leave_type_id'], (int) $d['fy']);

@@ -19,7 +19,7 @@ if (empty($partial)) {
       if (!empty($f['section'])) echo '<div class="form-section">' . e($f['section']) . '</div>';
       if ($isEdit && !empty($f['readonly_on_edit'])) { echo '<div><span class="label">' . e($f['label']) . '</span><div class="py-2 text-sm font-medium">' . $r->display($name, $row) . '</div></div>'; continue; }
       $val = $f['type'] === 'secret' ? ($row[$name . '_last4'] ?? null) : ($row[$name] ?? (isset($_GET[$name]) && is_string($_GET[$name]) ? $_GET[$name] : ($f['default'] ?? null)));
-      echo form_field($name, $f, $val, $f['type'] === 'relation' ? $r->options($f, $row) : []);
+      echo form_field($name, $f, $val, $f['type'] === 'relation' ? $r->options($f, $row, $name) : []);
     endforeach; ?>
   </div>
   <div class="mt-6 flex justify-end gap-2 border-t border-ink-100 pt-4 dark:border-ink-800">

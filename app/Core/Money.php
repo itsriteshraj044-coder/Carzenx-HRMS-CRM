@@ -43,6 +43,15 @@ final class Money
         return self::round(bcdiv(bcmul(self::n($amount), self::n($pct), self::S + 4), '100', self::S + 2), $scale);
     }
 
+    /** Rounds up to the next whole rupee (e.g. ESI contributions: 112.01 -> 113.00). */
+    public static function ceil(mixed $v): string
+    {
+        $v = self::n($v);
+        $whole = bcadd($v, '0', 0); // truncates toward zero
+        if (bccomp($v, $whole, self::S) > 0) $whole = bcadd($whole, '1', 0);
+        return bcadd($whole, '0', 2);
+    }
+
     public static function round(string $v, int $scale = 2): string
     {
         $v = self::n($v);

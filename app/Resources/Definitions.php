@@ -335,7 +335,8 @@ final class LetterTemplates extends Resource
     public function beforeSave(array $data, ?array $existing): array
     {
         $data['body'] = strip_tags((string) $data['body'], '<p><br><strong><b><em><i><u><ul><ol><li><table><tr><td><th><thead><tbody><h2><h3><div><span>');
-        $data['body'] = preg_replace('/\s(on\w+|style|href|src)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)/i', '', $data['body']);
+        // Drop every attribute from the allowed tags: only plain formatting markup is kept.
+        $data['body'] = preg_replace('/<(\/?)([a-z0-9]+)\b[^>]*>/i', '<$1$2>', $data['body']);
         return $data;
     }
     public function display(string $name, array $row): string
@@ -442,6 +443,7 @@ final class SalaryAdvances extends Resource
     }
     public function beforeSave(array $data, ?array $existing): array
     {
+        self::blockSelf($data, $existing, 'advances or loans');
         $data['recovery_start_month'] = date('Y-m-01', strtotime($data['recovery_start_month']));
         if (\App\Core\Money::cmp($data['monthly_recovery'], $data['amount']) > 0) throw \App\Core\ValidationException::one('monthly_recovery', 'Monthly recovery cannot exceed the amount.');
         return $data;
@@ -469,6 +471,7 @@ final class PayrollAdjustments extends Resource
     }
     public function beforeSave(array $data, ?array $existing): array
     {
+        self::blockSelf($data, $existing, 'payroll adjustments');
         if ($existing && $existing['status'] === 'applied') throw \App\Core\ValidationException::one('amount', 'This adjustment is already included in a payroll run and cannot be changed.');
         $data['month'] = date('Y-m-01', strtotime($data['month']));
         $locked = DB::value("SELECT COUNT(*) FROM payroll_runs WHERE month = ? AND status IN ('approved','locked','paid')", [$data['month']]);

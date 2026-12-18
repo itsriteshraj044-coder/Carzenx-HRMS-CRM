@@ -54,7 +54,8 @@ final class PayoutController extends Controller
     private function eligible(string $type, int $partyId, ?string $from, ?string $to): array
     {
         $sql = "SELECT c.*, la.application_no FROM commissions c JOIN loan_applications la ON la.id = c.loan_application_id LEFT JOIN payout_items pi ON pi.active_key = c.id
-                WHERE c.direction = 'payable' AND c.party_type = ? AND c.party_id = ? AND c.status = 'approved' AND pi.id IS NULL";
+                WHERE c.direction = 'payable' AND c.party_type = ? AND c.party_id = ? AND c.status = 'approved' AND pi.id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM commission_adjustments ca WHERE ca.commission_id = c.id AND ca.status = 'pending')";
         $p = [$type, $partyId];
         if ($from) { $sql .= ' AND c.disbursement_date >= ?'; $p[] = $from; }
         if ($to) { $sql .= ' AND c.disbursement_date <= ?'; $p[] = $to; }

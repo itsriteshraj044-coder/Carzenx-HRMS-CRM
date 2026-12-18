@@ -43,13 +43,10 @@ final class Numbering
         elseif (str_contains($format, '{YYYY}') || str_contains($format, '{YY}')) $period = date('Y', $ts);
 
         $seq = DB::transaction(static function () use ($type, $period): int {
-            $row = DB::one('SELECT next_value FROM sequences WHERE name = ? AND period = ? FOR UPDATE', [$type, $period]);
-            if (!$row) {
-                DB::query('INSERT INTO sequences (name, period, next_value) VALUES (?, ?, 2)', [$type, $period]);
-                return 1;
-            }
-            DB::query('UPDATE sequences SET next_value = next_value + 1 WHERE name = ? AND period = ?', [$type, $period]);
-            return (int) $row['next_value'];
+            // One atomic upsert: the first number of a new period no longer races (deadlock / duplicate key)
+            // between "row missing" and "insert". The row stays locked by this transaction until commit.
+            DB::query('INSERT INTO sequences (name, period, next_value) VALUES (?, ?, 2) ON DUPLICATE KEY UPDATE next_value = next_value + 1', [$type, $period]);
+            return (int) DB::value('SELECT next_value FROM sequences WHERE name = ? AND period = ? FOR UPDATE', [$type, $period]) - 1;
         });
 
         return (string) preg_replace_callback('/\{(SEQ(?::(\d+))?|YYYY|YY|MM|FY|DD)\}/', static function ($m) use ($seq, $ts, $fy) {

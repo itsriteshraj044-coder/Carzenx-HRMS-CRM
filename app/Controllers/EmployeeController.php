@@ -233,7 +233,7 @@ final class EmployeeController extends Controller
             'letters' => DB::all('SELECT * FROM generated_letters WHERE employee_id = ? ORDER BY id DESC', [$id]),
             'attendance' => DB::one("SELECT SUM(status IN ('present','on_duty')) AS present, SUM(status = 'half_day') AS half, SUM(is_late) AS late, SUM(status = 'leave') AS leaves FROM attendance WHERE employee_id = ? AND date >= ?", [$id, date('Y-m-01')]),
             'docTypes' => DB::pairs("SELECT id, name FROM document_types WHERE is_active = 1 AND applies_to IN ('employee','any') ORDER BY sort_order"),
-            'roles' => DB::pairs("SELECT id, name FROM roles WHERE portal = 'staff' AND slug <> 'super_admin' ORDER BY name"),
+            'roles' => DB::pairs("SELECT id, name FROM roles WHERE portal = 'staff' AND slug <> 'super_admin' AND id IN (" . DB::in(Auth::grantableRoleIds() ?: [0]) . ') ORDER BY name', Auth::grantableRoleIds() ?: [0]),
             'linkableUsers' => $e['user_id'] ? [] : self::linkableUsers(),
             'designations' => DB::pairs('SELECT id, name FROM designations WHERE deleted_at IS NULL ORDER BY name'),
             'branches' => Scope::allowedBranches(),
@@ -384,7 +384,7 @@ final class EmployeeController extends Controller
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) throw ValidationException::one('email', 'Enter a valid login email.');
         if (DB::value('SELECT COUNT(*) FROM users WHERE email = ?', [$email])) throw ValidationException::one('email', 'This email is already used by another login.');
         $roleRow = DB::one("SELECT * FROM roles WHERE id = ? AND portal = 'staff' AND slug <> 'super_admin'", [$role]);
-        if (!$roleRow) throw ValidationException::one('role_id', 'Select a role.');
+        if (!$roleRow || !in_array((int) $roleRow['id'], Auth::grantableRoleIds(), true)) throw ValidationException::one('role_id', 'Select a role.');
         $temp = UserController::tempPassword();
         DB::transaction(function () use ($e, $email, $roleRow, $temp, $id) {
             $uid = DB::insert('users', ['name' => trim($e['first_name'] . ' ' . $e['last_name']), 'email' => $email, 'mobile' => $e['mobile'], 'password_hash' => password_hash($temp, PASSWORD_DEFAULT),
@@ -485,6 +485,10 @@ final class EmployeeController extends Controller
 
     public function photo(int $id): void
     {
+        if ($id !== Auth::employeeId()) {
+            if (!Auth::can('employees.view')) throw new HttpException(404);
+            Scope::assert('employees', $id, self::SCOPE);
+        }
         $fid = DB::value('SELECT photo_file_id FROM employees WHERE id = ? AND deleted_at IS NULL', [$id]);
         if (!$fid) throw new HttpException(404);
         Files::serve((int) $fid, true);

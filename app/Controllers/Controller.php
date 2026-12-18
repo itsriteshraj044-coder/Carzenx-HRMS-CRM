@@ -33,6 +33,14 @@ abstract class Controller
         return [$rows, $total, $page, $per];
     }
 
+    /** Blocks a (non-super) user from approving or changing pay/attendance/leave records of their own employee profile. */
+    protected function denySelf(int $employeeId, string $field, string $what): void
+    {
+        if (!Auth::isSuper() && Auth::employeeId() !== null && Auth::employeeId() === $employeeId) {
+            throw \App\Core\ValidationException::one($field, "You cannot {$what} for yourself. Another authorised user must do it.");
+        }
+    }
+
     protected function requireAny(string ...$perms): void
     {
         foreach ($perms as $p) if (Auth::can($p)) return;

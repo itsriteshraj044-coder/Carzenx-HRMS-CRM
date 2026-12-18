@@ -106,6 +106,7 @@ final class ShiftController extends Controller
         $r = DB::one('SELECT * FROM shift_change_requests WHERE id = ?', [$id]) ?? throw new HttpException(404);
         Scope::assert('employees', (int) $r['employee_id'], self::EMP_SCOPE);
         if ($r['status'] !== 'pending') throw ValidationException::one('decision', 'Already reviewed.');
+        $this->denySelf((int) $r['employee_id'], 'decision', 'review a shift change request');
         $approve = Request::str('decision') === 'approve';
         DB::transaction(function () use ($r, $approve, $id) {
             if ($approve) DB::insert('shift_assignments', ['employee_id' => $r['employee_id'], 'shift_id' => $r['to_shift_id'], 'effective_from' => $r['date_from'], 'effective_to' => $r['date_to'], 'notes' => 'Change request #' . $id, 'created_by' => Auth::id()]);

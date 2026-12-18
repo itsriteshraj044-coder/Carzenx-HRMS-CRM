@@ -119,7 +119,7 @@ abstract class Resource
         return ['', []];
     }
 
-    public function options(array $f, ?array $row = null): array
+    public function options(array $f, ?array $row = null, ?string $name = null): array
     {
         if (($f['type'] ?? '') === 'relation') {
             [$table, $label] = $f['relation'];
@@ -127,10 +127,80 @@ abstract class Resource
             $params = $f['relation'][3] ?? [];
             $labelSql = str_replace('{a}', 'x', $label);
             $soft = DB::value("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = 'deleted_at'", [$table]) ? ' AND x.deleted_at IS NULL' : '';
+            [$sw, $sp] = self::relationScope($table);
+            if ($sw !== '') {
+                // Keep the record's current value selectable so editing other fields never clears it.
+                $current = $row && $name !== null ? (int) ($row[$name] ?? 0) : 0;
+                $where = '(' . $where . ') AND ((' . $sw . ')' . ($current ? ' OR x.id = ?' : '') . ')';
+                $params = [...$params, ...$sp, ...($current ? [$current] : [])];
+            }
             $rows = DB::pairs('SELECT x.id, ' . $labelSql . ' AS lbl FROM ' . DB::ident($table) . ' x WHERE ' . $where . $soft . ' ORDER BY lbl LIMIT 1000', $params);
             return $rows;
         }
         return $f['options'] ?? [];
+    }
+
+    /**
+     * Record-level restriction (table alias x) for rows a user may link to in a relation field, so a form
+     * can never attach a record (employee, customer, branch, user...) that lies outside the user's data scope.
+     * Returns ['', []] when no restriction applies.
+     */
+    public static function relationScope(string $table): array
+    {
+        $u = Auth::user();
+        if (!$u || ($u['data_scope'] === 'company' && $u['portal'] === 'staff')) return ['', []];
+        switch ($table) {
+            case 'employees': return Scope::where('x', \App\Controllers\EmployeeController::SCOPE);
+            case 'customers': return Scope::where('x', \App\Controllers\CustomerController::SCOPE);
+            case 'leads': return Scope::where('x', \App\Services\LeadService::SCOPE);
+            case 'loan_applications': return Scope::where('x', \App\Services\LoanService::SCOPE);
+            case 'vehicles':
+                [$w, $p] = Scope::where('c', \App\Controllers\CustomerController::SCOPE);
+                return ['(x.customer_id IS NULL OR x.customer_id IN (SELECT c.id FROM customers c WHERE ' . $w . '))', $p];
+            case 'branches':
+                $ids = Auth::branchIds() ?: [0];
+                return ['x.id IN (' . DB::in($ids) . ')', $ids];
+            case 'users':
+                $ids = array_map('intval', array_keys(Scope::assignableUsers()));
+                $ids[] = (int) $u['id'];
+                return ['x.id IN (' . DB::in($ids) . ')', $ids];
+        }
+        return ['', []];
+    }
+
+    /**
+     * Server-side check of every relation value: it must exist, match the field's own filter and lie inside
+     * the user's scope. Unchanged values on edit are accepted as they are. Throws ValidationException.
+     */
+    public function assertRelations(array $data, ?array $existing): void
+    {
+        $errors = [];
+        foreach ($this->formFields($existing) as $name => $f) {
+            if ($f['type'] !== 'relation' || !array_key_exists($name, $data) || $data[$name] === null || $data[$name] === '') continue;
+            $id = (int) $data[$name];
+            if ($existing && (int) ($existing[$name] ?? 0) === $id) continue;
+            [$table] = $f['relation'];
+            $where = ['x.id = ?'];
+            $params = [$id];
+            if (!empty($f['relation'][2])) { $where[] = '(' . $f['relation'][2] . ')'; array_push($params, ...($f['relation'][3] ?? [])); }
+            if (DB::value("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = 'deleted_at'", [$table])) $where[] = 'x.deleted_at IS NULL';
+            [$sw, $sp] = self::relationScope($table);
+            if ($sw !== '') { $where[] = '(' . $sw . ')'; array_push($params, ...$sp); }
+            if (!DB::value('SELECT COUNT(*) FROM ' . DB::ident($table) . ' x WHERE ' . implode(' AND ', $where), $params)) {
+                $errors[$name] = 'Select a valid ' . mb_strtolower($f['label'] ?? 'value') . '.';
+            }
+        }
+        if ($errors) throw new \App\Core\ValidationException($errors, reset($errors));
+    }
+
+    /** Stops a (non-super) user from creating or changing pay-affecting records for their own employee profile. */
+    protected static function blockSelf(array $data, ?array $existing, string $what): void
+    {
+        $me = Auth::employeeId();
+        if (Auth::isSuper() || $me === null) return;
+        if (in_array($me, [(int) ($data['employee_id'] ?? 0), (int) ($existing['employee_id'] ?? 0)], true)) {
+            throw \App\Core\ValidationException::one('employee_id', "You cannot add or change {$what} for yourself. Ask another HR / payroll user.");
+        }
     }
 
     /** Validation rules derived from field definitions. */

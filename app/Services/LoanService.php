@@ -52,6 +52,9 @@ final class LoanService
         return DB::transaction(function () use ($d, $lead) {
             $stage = LeadService::initialStage('application');
             if ($lead) {
+                // Lock the lead: two conversions at the same moment must not create two applications.
+                $lead = DB::one('SELECT * FROM leads WHERE id = ? FOR UPDATE', [$lead['id']]) ?? throw new \App\Core\HttpException(404);
+                if ($lead['converted_at']) throw ValidationException::one('_', 'This lead is already converted.');
                 $d['customer_id'] = self::customerFromLead($lead);
                 $d['lead_id'] = $lead['id'];
                 $d['dsa_partner_id'] ??= $lead['dsa_partner_id'];
@@ -162,6 +165,14 @@ final class LoanService
             $upd['rejection_reason'] = $d['rejection_reason'];
         }
         DB::transaction(function () use ($bs, $status, $upd, $d, $fileId) {
+            // Serialise changes per application and make sure the submission was not changed meanwhile.
+            DB::one('SELECT id FROM loan_applications WHERE id = ? FOR UPDATE', [$bs['loan_application_id']]);
+            $current = DB::value('SELECT status FROM bank_submissions WHERE id = ? FOR UPDATE', [$bs['id']]);
+            if ($current !== $bs['status']) throw ValidationException::one('status', 'This submission was just updated by someone else. Reload the page and try again.');
+            if (in_array($status, ['sanctioned', 'disbursed'], true)
+                && DB::value("SELECT COUNT(*) FROM bank_submissions WHERE loan_application_id = ? AND id <> ? AND status = 'disbursed'", [$bs['loan_application_id'], $bs['id']])) {
+                throw ValidationException::one('status', 'This application is already disbursed through another lender; a second sanction or disbursal cannot be recorded.');
+            }
             DB::update('bank_submissions', $upd, 'id = ?', [$bs['id']]);
             DB::insert('bank_submission_history', ['bank_submission_id' => $bs['id'], 'from_status' => $bs['status'], 'to_status' => $status, 'changed_by' => Auth::id(), 'remarks' => $d['remarks'] ?? $d['rejection_reason'] ?? null, 'file_id' => $fileId, 'created_at' => date('Y-m-d H:i:s')]);
             $appId = (int) $bs['loan_application_id'];

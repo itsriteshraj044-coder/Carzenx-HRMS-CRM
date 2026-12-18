@@ -171,6 +171,7 @@ final class AttendanceController extends Controller
     {
         $d = Validator::validate(Request::all(), ['employee_id' => 'required|int', 'date' => 'required|date', 'status' => 'required|in:present,half_day,on_duty,absent', 'check_in' => 'nullable|time', 'check_out' => 'nullable|time', 'mode' => 'required|in:office,field,wfh', 'remarks' => 'required|len:500']);
         Scope::assert('employees', (int) $d['employee_id'], self::EMP_SCOPE);
+        $this->denySelf((int) $d['employee_id'], 'employee_id', 'enter manual attendance');
         $this->writeAttendance((int) $d['employee_id'], $d['date'], $d['check_in'], $d['check_out'], $d['status'], 'manual', $d['remarks'], $d['mode']);
         Response::success('Attendance saved.', '/attendance?date=' . $d['date']);
     }

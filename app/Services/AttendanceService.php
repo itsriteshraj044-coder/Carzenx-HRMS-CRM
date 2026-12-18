@@ -75,6 +75,25 @@ final class AttendanceService
         return $today;
     }
 
+    /**
+     * Shift date a check-in belongs to. A check-in after midnight on a shift that started the previous
+     * evening (e.g. 22:00-06:00, checking in at 00:30) belongs to the previous day's shift, so the late
+     * minutes are right and the real shift day is not marked absent.
+     */
+    public static function checkInDate(array $emp, ?int $now = null): string
+    {
+        $now ??= time();
+        $today = date('Y-m-d', $now);
+        $y = date('Y-m-d', strtotime($today . ' -1 day'));
+        $shift = self::shiftFor((int) $emp['id'], $y);
+        if (!$shift || (int) $shift['is_flexible']) return $today;
+        [$start, $end] = self::shiftWindow($shift, $y);
+        if (date('Y-m-d', $end) !== $today || $now > $end) return $today; // not an overnight shift, or it is over
+        $att = DB::one('SELECT check_in_at, status FROM attendance WHERE employee_id = ? AND date = ?', [$emp['id'], $y]);
+        if ($att && ($att['check_in_at'] || $att['status'] === 'leave')) return $today;
+        return $y;
+    }
+
     public static function checkIn(string $mode, ?string $lat, ?string $lng, ?string $remarks = null): array
     {
         $emp = self::employeeForUser();
@@ -84,7 +103,7 @@ final class AttendanceService
         if ($mode === 'wfh' && !(int) $policy['allow_wfh']) throw ValidationException::one('mode', 'Work-from-home check-in is not allowed by your policy.');
         if ($mode === 'field' && !(int) $policy['allow_field']) throw ValidationException::one('mode', 'Field check-in is not allowed by your policy.');
         [$lat, $lng] = self::coords($lat, $lng, (bool) (int) $policy['require_gps']);
-        $date = date('Y-m-d');
+        $date = self::checkInDate($emp);
         $existing = DB::one('SELECT * FROM attendance WHERE employee_id = ? AND date = ?', [$emp['id'], $date]);
         if ($existing && $existing['check_in_at']) throw ValidationException::one('mode', 'You have already checked in today at ' . fmt_time($existing['check_in_at']) . '.');
         if ($existing && $existing['status'] === 'leave') throw ValidationException::one('mode', 'You are on approved leave today. Cancel the leave first if you are working.');

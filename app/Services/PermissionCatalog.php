@@ -44,6 +44,20 @@ final class PermissionCatalog
         'backups' => ['manage' => 'Create & download backups'],
     ];
 
+    /** Administration modules reserved for Super Admin. No role can hold them, whatever is stored in role_permissions. */
+    public const SUPER_ONLY = ['organization', 'settings', 'api', 'audit', 'backups'];
+
+    public static function superOnly(string $key): bool
+    {
+        return in_array(explode('.', $key, 2)[0], self::SUPER_ONLY, true);
+    }
+
+    /** MODULES without the Super Admin-only ones, for the role editor. */
+    public static function grantable(): array
+    {
+        return array_diff_key(self::MODULES, array_flip(self::SUPER_ONLY));
+    }
+
     public const ROLES = [
         'super_admin' => ['Super Admin', 'company', 'staff', 'Unrestricted access to every module.'],
         'company_admin' => ['Company Admin', 'company', 'staff', 'Administers the whole company.'],

@@ -19,7 +19,7 @@ final class RoleController extends Controller
 
     public function index(): void
     {
-        $rows = DB::all('SELECT r.*, (SELECT COUNT(*) FROM user_roles ur WHERE ur.role_id = r.id) users, (SELECT COUNT(*) FROM role_permissions rp WHERE rp.role_id = r.id) perms FROM roles r ORDER BY r.is_system DESC, r.name');
+        $rows = DB::all('SELECT r.*, (SELECT COUNT(*) FROM user_roles ur WHERE ur.role_id = r.id) users, (SELECT COUNT(*) FROM role_permissions rp WHERE rp.role_id = r.id) perms FROM roles r' . (\App\Core\Auth::isSuper() ? '' : " WHERE r.slug <> 'super_admin'") . ' ORDER BY r.is_system DESC, r.name');
         $body = data_table($rows, [
             'n' => ['Role', fn($r) => '<span class="font-semibold">' . e($r['name']) . '</span><div class="text-xs text-ink-500">' . e($r['description'] ?? '') . '</div>'],
             's' => ['Data access', fn($r) => e(self::SCOPES[$r['data_scope']])], 'p' => ['Portal', fn($r) => e(ucfirst($r['portal']))],
@@ -49,17 +49,19 @@ final class RoleController extends Controller
     public function edit(int $id): void
     {
         $role = DB::find('roles', $id) ?? throw new HttpException(404);
+        if ($role['slug'] === 'super_admin' && !\App\Core\Auth::isSuper()) throw new HttpException(404);
         $has = array_flip(DB::column('SELECT p.`key` FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ?', [$id]));
-        View::show('settings/role', ['title' => $role['name'], 'role' => $role, 'has' => $has, 'modules' => PermissionCatalog::MODULES, 'scopes' => self::SCOPES, 'crumbs' => ['Roles' => '/roles', $role['name'] => null]]);
+        View::show('settings/role', ['title' => $role['name'], 'role' => $role, 'has' => $has, 'modules' => PermissionCatalog::grantable(), 'scopes' => self::SCOPES, 'crumbs' => ['Roles' => '/roles', $role['name'] => null]]);
     }
 
     public function update(int $id): void
     {
         $role = DB::find('roles', $id) ?? throw new HttpException(404);
+        if ($role['slug'] === 'super_admin' && !\App\Core\Auth::isSuper()) throw new HttpException(404);
         if ($role['slug'] === 'super_admin') throw ValidationException::one('_', 'Super Admin always has every permission.');
         $d = Validator::validate(Request::all(), ['name' => 'required|len:80', 'data_scope' => 'required|in:own,team,branch,company', 'description' => 'nullable|len:255']);
         if ($role['portal'] !== 'staff') $d['data_scope'] = 'own';
-        $keys = array_values(array_intersect(Request::arr('perms'), array_keys(PermissionCatalog::allKeys())));
+        $keys = array_values(array_filter(array_intersect(Request::arr('perms'), array_keys(PermissionCatalog::allKeys())), fn($k) => !PermissionCatalog::superOnly($k)));
         DB::transaction(function () use ($role, $d, $keys, $id) {
             $old = DB::column('SELECT p.`key` FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ?', [$id]);
             DB::update('roles', $d, 'id = ?', [$id]);

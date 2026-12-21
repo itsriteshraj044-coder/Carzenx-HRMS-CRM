@@ -88,9 +88,14 @@ final class UserController extends Controller
         $fields = ['name' => ['label' => 'Full name', 'required' => true], 'email' => ['label' => 'Email (login)', 'type' => 'email', 'required' => true], 'mobile' => ['label' => 'Mobile', 'type' => 'mobile'],
             'branch_id' => ['label' => 'Primary branch', 'type' => 'select'], 'roles_html' => ['type' => 'html', 'html' => $rh], 'branches_html' => ['type' => 'html', 'html' => $bh],
             'dsa_partner_id' => ['label' => 'Linked DSA partner (DSA portal role)', 'type' => 'select'], 'dealer_id' => ['label' => 'Linked dealer (dealer portal role)', 'type' => 'select']];
-        $this->form($u ? 'Edit user' : 'New user', $u ? '/users/' . $u['id'] : '/users', $fields, $u ?? [], ['optionsMap' => ['branch_id' => \App\Core\Scope::allowedBranches(),
+        if (!$u) $fields += [
+            'password' => ['label' => 'Password', 'type' => 'password', 'attrs' => ['autocomplete' => 'new-password'], 'help' => 'Leave blank to auto-generate a temporary password. Min ' . max(8, (int) \App\Core\Settings::get('security.password_min_length', 10)) . ' characters with upper-case, lower-case and a number.'],
+            'password_confirmation' => ['label' => 'Confirm password', 'type' => 'password', 'attrs' => ['autocomplete' => 'new-password']],
+            'must_change_password' => ['label' => 'Ask the user to change this password at first sign-in', 'type' => 'bool', 'col' => 'full'],
+        ];
+        $this->form($u ? 'Edit user' : 'New user', $u ? '/users/' . $u['id'] : '/users', $fields, $u ?? ['must_change_password' => 1], ['optionsMap' => ['branch_id' => \App\Core\Scope::allowedBranches(),
             'dsa_partner_id' => DB::pairs("SELECT id, CONCAT(name, ' · ', dsa_code) FROM dsa_partners WHERE status = 'active' AND deleted_at IS NULL ORDER BY name"), 'dealer_id' => DB::pairs("SELECT id, CONCAT(showroom_name, ' · ', dealer_code) FROM dealers WHERE status = 'active' AND deleted_at IS NULL ORDER BY showroom_name")],
-            'submit' => $u ? 'Save' : 'Create user', 'back' => '/users', 'intro' => $u ? '' : '<p class="mb-4 text-sm text-ink-500">A temporary password is generated and emailed (or shown once). The user must change it at first sign-in.</p>']);
+            'submit' => $u ? 'Save' : 'Create user', 'back' => '/users', 'intro' => $u ? '' : '<p class="mb-4 text-sm text-ink-500">Set a password below, or leave it blank and a temporary password is generated and emailed (or shown once).</p>']);
     }
 
     public function create(): void { $this->form_(null); }
@@ -131,13 +136,21 @@ final class UserController extends Controller
     public function store(): void
     {
         [$d, $roles, $branches] = $this->validated(null);
-        $temp = self::tempPassword();
-        $uid = DB::transaction(function () use ($d, $roles, $branches, $temp) {
-            $uid = DB::insert('users', $d + ['password_hash' => password_hash($temp, PASSWORD_DEFAULT), 'status' => 'active', 'must_change_password' => 1, 'created_by' => Auth::id()]);
+        $pw = (string) ($_POST['password'] ?? '');
+        $custom = $pw !== '';
+        if ($custom) {
+            if ($err = Auth::validatePasswordStrength($pw)) throw ValidationException::one('password', $err);
+            if ($pw !== (string) ($_POST['password_confirmation'] ?? '')) throw ValidationException::one('password_confirmation', 'Passwords do not match.');
+        }
+        $temp = $custom ? $pw : self::tempPassword();
+        $mustChange = $custom ? (Request::int('must_change_password') ? 1 : 0) : 1;
+        $uid = DB::transaction(function () use ($d, $roles, $branches, $temp, $mustChange) {
+            $uid = DB::insert('users', $d + ['password_hash' => password_hash($temp, PASSWORD_DEFAULT), 'status' => 'active', 'must_change_password' => $mustChange, 'password_changed_at' => date('Y-m-d H:i:s'), 'created_by' => Auth::id()]);
             $this->syncRoles($uid, $roles, $branches);
             Audit::log('create', 'users', $uid, null, $d + ['roles' => $roles, 'branches' => $branches]);
             return $uid;
         });
+        if ($custom) Response::success('User created with the password you set' . ($mustChange ? '; they must change it at first sign-in.' : '.'), '/users/' . $uid);
         $mailed = self::sendWelcome($d['email'], $d['name'], $temp);
         Response::success($mailed ? 'User created; credentials emailed.' : "User created. Temporary password: {$temp} — share it securely.", '/users/' . $uid);
     }

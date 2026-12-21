@@ -49,7 +49,6 @@ $crumbs = $crumbs ?? [];
       <?php endforeach; ?>
     <?php endforeach; ?>
   </nav>
-  <script src="<?= e(asset('js/nav-scroll.js')) ?>"></script>
   <div class="border-t border-ink-100 p-3 dark:border-ink-800">
     <a href="<?= e(url('/account')) ?>" class="flex items-center gap-3 rounded-lg p-2 hover:bg-ink-50 dark:hover:bg-ink-800">
       <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-brand-700 text-xs font-bold text-white"><?= e(initials($u['name'] ?? '')) ?></span>
@@ -57,6 +56,7 @@ $crumbs = $crumbs ?? [];
     </a>
   </div>
 </aside>
+<script src="<?= e(asset('js/nav-scroll.js')) ?>"></script>
 
 <div class="lg:pl-[17rem]">
   <!-- Top bar -->

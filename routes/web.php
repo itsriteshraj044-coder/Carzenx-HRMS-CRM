@@ -298,6 +298,7 @@ $router->group('', ['auth', 'portal:staff'], function ($r) {
     $r->get('/users/{id}/edit', [C\UserController::class, 'edit'], ['perm:users.edit']);
     $r->post('/users/{id}', [C\UserController::class, 'update'], ['perm:users.edit']);
     $r->post('/users/{id}/action', [C\UserController::class, 'action'], ['perm:users.suspend']);
+    $r->post('/users/{id}/delete', [C\UserController::class, 'destroy'], ['perm:users.suspend']);
     $r->get('/roles', [C\RoleController::class, 'index'], ['perm:roles.manage']);
     $r->post('/roles', [C\RoleController::class, 'store'], ['perm:roles.manage']);
     $r->get('/roles/{id}', [C\RoleController::class, 'edit'], ['perm:roles.manage']);

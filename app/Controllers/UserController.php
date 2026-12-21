@@ -160,6 +160,7 @@ final class UserController extends Controller
             if ($u['locked_until'] && $u['locked_until'] > now()) $act .= post_button('Unlock', '/users/' . $id . '/action', 'btn-ghost', 'unlock', ['fields' => ['action' => 'unlock']]);
             if ($sessions) $act .= post_button('Sign out everywhere', '/users/' . $id . '/action', 'btn-ghost', 'log-out', ['fields' => ['action' => 'revoke'], 'confirm' => 'Revoke all active sessions?']);
         }
+        if (Auth::isSuper() && $id !== Auth::id()) $act .= post_button('Delete user', '/users/' . $id . '/delete', 'btn-danger', 'trash-2', ['confirm' => 'Delete this login? The user is signed out, can no longer sign in, and their email becomes free for a new account. Their records (leads, tasks, audit history) are kept.', 'danger' => true]);
         $html = '<div class="grid gap-5 lg:grid-cols-3"><div class="card"><div class="card-body space-y-2 text-sm">' . implode('', array_map(fn($kv) => '<div class="flex justify-between gap-3"><span class="text-muted">' . e($kv[0]) . '</span><span class="text-right">' . $kv[1] . '</span></div>', [
                 ['Email', e($u['email'])], ['Mobile', e($u['mobile'] ?? '—')], ['Status', badge($u['status'])], ['Branch', e($u['branch'] ?? '—')], ['Roles', implode(' ', array_map(fn($r) => badge('info', $r['name']), $roles))],
                 ['Employee', $emp ? '<a class="link" href="' . e(url('/employees/' . $emp['id'])) . '">' . e($emp['employee_code']) . '</a>' : '—'], ['Email OTP', $u['email_otp_enabled'] ? 'On' : 'Off'], ['Active sessions (24h)', (string) $sessions],
@@ -222,5 +223,28 @@ final class UserController extends Controller
         };
         Audit::log('user_' . $a, 'users', $id);
         Response::success($msg, '/users/' . $id);
+    }
+
+    /** Super Admin only: soft-delete a login. History stays attached; the email is released for reuse. */
+    public function destroy(int $id): void
+    {
+        if (!Auth::isSuper()) throw new HttpException(403, 'Only a Super Admin can delete users.');
+        $u = DB::one('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL', [$id]) ?? throw new HttpException(404);
+        if ($id === Auth::id()) throw ValidationException::one('action', 'You cannot delete your own account.');
+        $superId = (int) DB::value("SELECT id FROM roles WHERE slug = 'super_admin'");
+        if (DB::value('SELECT COUNT(*) FROM user_roles WHERE user_id = ? AND role_id = ?', [$id, $superId])
+            && (int) DB::value("SELECT COUNT(*) FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_id = ? AND u.status = 'active' AND u.deleted_at IS NULL AND u.id <> ?", [$superId, $id]) < 1) {
+            throw ValidationException::one('action', 'Cannot delete the last active Super Admin.');
+        }
+        DB::transaction(function () use ($u, $id) {
+            $roles = DB::column('SELECT role_id FROM user_roles WHERE user_id = ?', [$id]);
+            DB::update('users', ['status' => 'suspended', 'deleted_at' => date('Y-m-d H:i:s'), 'email' => substr('deleted-' . $id . '-' . time() . '+' . $u['email'], 0, 190)], 'id = ?', [$id]);
+            DB::query('UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL', [$id]);
+            DB::query('DELETE FROM user_roles WHERE user_id = ?', [$id]);
+            DB::query('DELETE FROM user_branches WHERE user_id = ?', [$id]);
+            DB::query('UPDATE employees SET user_id = NULL WHERE user_id = ?', [$id]);
+            Audit::log('delete', 'users', $id, $u + ['roles' => implode(',', $roles)], null, 'User deleted by Super Admin');
+        });
+        Response::success('User deleted.', '/users');
     }
 }

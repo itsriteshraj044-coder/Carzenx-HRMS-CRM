@@ -41,7 +41,7 @@ final class UserController extends Controller
     private function canManage(array $u): void
     {
         $slugs = DB::column('SELECT r.slug FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?', [$u['id']]);
-        if (in_array('super_admin', $slugs, true) && !Auth::isSuper()) throw new HttpException(403, 'Only a Super Admin can manage Super Admin accounts.');
+        if (in_array('super_admin', $slugs, true) && !Auth::isSuper()) throw new HttpException(404);
         if (!Auth::isSuper()) {
             $held = array_map('intval', DB::column('SELECT role_id FROM user_roles WHERE user_id = ?', [$u['id']]));
             if (array_diff($held, Auth::grantableRoleIds())) throw new HttpException(403, 'This login has more access than yours. Ask a Super Admin to manage it.');
@@ -51,7 +51,7 @@ final class UserController extends Controller
 
     public function index(): void
     {
-        $where = 'u.deleted_at IS NULL';
+        $where = 'u.deleted_at IS NULL' . Auth::hideSuperSql('u.id');
         $p = [];
         if (($q = Request::str('q')) !== '') { $where .= ' AND (u.name LIKE ? OR u.email LIKE ? OR u.mobile LIKE ?)'; array_push($p, ...array_fill(0, 3, $this->like($q))); }
         if (Request::str('status') !== '') { $where .= ' AND u.status = ?'; $p[] = Request::str('status'); }
@@ -64,7 +64,7 @@ final class UserController extends Controller
             'l' => ['Last sign-in', fn($u) => e($u['last_login_at'] ? time_ago($u['last_login_at']) : 'Never')],
             's' => ['Status', fn($u) => badge($u['status']) . ($u['locked_until'] && $u['locked_until'] > now() ? ' ' . badge('locked_out', 'Locked') : '') . ($u['must_change_password'] ? ' ' . badge('pending', 'Must reset') : '')],
         ], fn($u) => '/users/' . $u['id'], 'users', empty_state('No users', '', 'shield-check')) . ($rows ? pagination($total, $page, $per) : '');
-        $this->list('Users & access', $body, ['filters' => $this->search('Name, email, mobile') . $this->select('status', ['active' => 'Active', 'suspended' => 'Suspended', 'pending' => 'Pending'], 'Any status') . $this->select('role_id', DB::pairs('SELECT id, name FROM roles ORDER BY name'), 'All roles'),
+        $this->list('Users & access', $body, ['filters' => $this->search('Name, email, mobile') . $this->select('status', ['active' => 'Active', 'suspended' => 'Suspended', 'pending' => 'Pending'], 'Any status') . $this->select('role_id', DB::pairs('SELECT id, name FROM roles' . (Auth::isSuper() ? '' : " WHERE slug <> 'super_admin'") . ' ORDER BY name'), 'All roles'),
             'actions' => btn_link('Roles', '/roles', 'key-round') . btn_link('Login history', '/audit/logins', 'history') . (can('users.create') ? btn_link('New user', '/users/create', 'user-plus', 'btn-primary') : ''), 'subtitle' => 'Employees normally get logins from their employee profile.', 'crumbs' => ['Users' => null]]);
     }
 

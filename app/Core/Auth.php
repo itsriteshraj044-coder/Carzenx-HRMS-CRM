@@ -56,9 +56,9 @@ final class Auth
         $u['data_scope'] = $u['is_super'] ? 'company' : $scope;
         $portals = array_unique(array_column($roles, 'portal'));
         $u['portal'] = in_array('staff', $portals, true) || !$portals ? 'staff' : $portals[0];
-        $u['permissions'] = $u['is_super'] ? [] : array_flip(DB::column(
+        $u['permissions'] = $u['is_super'] ? [] : array_flip(array_filter(DB::column(
             'SELECT DISTINCT p.`key` FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
-             JOIN user_roles ur ON ur.role_id = rp.role_id WHERE ur.user_id = ?', [$uid]));
+             JOIN user_roles ur ON ur.role_id = rp.role_id WHERE ur.user_id = ?', [$uid]), fn($k) => !\App\Services\PermissionCatalog::superOnly((string) $k)));
         $branches = DB::column('SELECT branch_id FROM user_branches WHERE user_id = ?', [$uid]);
         if ($u['branch_id']) $branches[] = (int) $u['branch_id'];
         $u['branch_ids'] = array_values(array_unique(array_map('intval', $branches)));
@@ -92,7 +92,7 @@ final class Auth
         $out = [];
         foreach ($roles as $r) {
             if ($r['slug'] === 'super_admin' || (self::SCOPE_RANK[$r['data_scope']] ?? 4) > $myRank) continue;
-            foreach ($perms[(int) $r['id']] ?? [] as $k) if (!isset($u['permissions'][$k])) continue 2;
+            foreach ($perms[(int) $r['id']] ?? [] as $k) if (!\App\Services\PermissionCatalog::superOnly($k) && !isset($u['permissions'][$k])) continue 2;
             $out[] = (int) $r['id'];
         }
         return $out;
@@ -116,6 +116,15 @@ final class Auth
     public static function isSuper(): bool
     {
         return (bool) (self::user()['is_super'] ?? false);
+    }
+
+    /** SQL subquery of Super Admin user ids. */
+    public const SUPER_IDS_SQL = "SELECT ur.user_id FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.slug = 'super_admin'";
+
+    /** " AND <col> NOT IN (super admin ids)" for anyone who is not a Super Admin, so their accounts stay invisible; '' for a Super Admin. */
+    public static function hideSuperSql(string $col): string
+    {
+        return self::isSuper() ? '' : " AND ({$col} IS NULL OR {$col} NOT IN (" . self::SUPER_IDS_SQL . '))';
     }
 
     public static function branchIds(): array

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Core\Auth;
 use App\Core\DB;
 use App\Core\Request;
 use App\Services\Exporter;
@@ -12,7 +13,8 @@ final class AuditController extends Controller
 {
     public function index(): void
     {
-        $w = '1=1';
+        // Non-Super Admins never see Super Admin activity, or entries about Super Admin accounts.
+        $w = '1=1' . Auth::hideSuperSql('a.user_id') . (Auth::isSuper() ? '' : " AND NOT (a.module = 'users' AND a.record_id IN (" . Auth::SUPER_IDS_SQL . '))');
         $p = [];
         foreach (['module', 'action'] as $c) if (Request::str($c) !== '') { $w .= " AND a.{$c} = ?"; $p[] = Request::str($c); }
         if (Request::int('user_id')) { $w .= ' AND a.user_id = ?'; $p[] = Request::int('user_id'); }
@@ -32,13 +34,13 @@ final class AuditController extends Controller
             'c' => ['Changes', fn($r) => '<div class="max-w-md break-words text-xs">' . e(str_limit(trim(($r['new_values'] ? 'New: ' . $r['new_values'] : '') . ($r['note'] ? ' · ' . $r['note'] : '')), 220)) . '</div>'], 'i' => ['IP', fn($r) => e($r['ip'])],
         ], null, 'audit', empty_state('No audit entries', '', 'scroll-text')) . ($rows ? pagination($total, $page, $per) : '');
         $filters = $this->select('module', DB::pairs('SELECT DISTINCT module, module FROM audit_logs ORDER BY module'), 'All modules') . $this->select('action', DB::pairs('SELECT DISTINCT action, action FROM audit_logs ORDER BY action'), 'All actions')
-            . $this->select('user_id', DB::pairs('SELECT id, name FROM users ORDER BY name'), 'All users') . '<input class="input sm:w-32" name="record_id" placeholder="Record #" value="' . e(Request::str('record_id')) . '" aria-label="Record id">' . $this->dateRange('date', 'Date');
+            . $this->select('user_id', DB::pairs('SELECT id, name FROM users WHERE 1=1' . Auth::hideSuperSql('id') . ' ORDER BY name'), 'All users') . '<input class="input sm:w-32" name="record_id" placeholder="Record #" value="' . e(Request::str('record_id')) . '" aria-label="Record id">' . $this->dateRange('date', 'Date');
         $this->list('Audit log', $body, ['filters' => $filters, 'actions' => btn_link('Login history', '/audit/logins', 'history') . export_menu('/audit'), 'subtitle' => 'Immutable record of sensitive actions. Passwords, secrets and full identity numbers are never stored.', 'crumbs' => ['Audit' => null]]);
     }
 
     public function logins(): void
     {
-        $w = '1=1';
+        $w = '1=1' . Auth::hideSuperSql('l.user_id') . (Auth::isSuper() ? '' : ' AND l.email NOT IN (SELECT email FROM users WHERE id IN (' . Auth::SUPER_IDS_SQL . '))');
         $p = [];
         if (Request::str('status') !== '') { $w .= ' AND l.status = ?'; $p[] = Request::str('status'); }
         if (($q = Request::str('q')) !== '') { $w .= ' AND (l.email LIKE ? OR l.ip LIKE ?)'; array_push($p, $this->like($q), $this->like($q)); }

@@ -357,7 +357,7 @@ final class EmployeeController extends Controller
     private static function linkableUsers(): array
     {
         return DB::pairs("SELECT u.id, CONCAT(u.name, ' (', u.email, ')') FROM users u LEFT JOIN employees e ON e.user_id = u.id
-            WHERE e.id IS NULL AND u.deleted_at IS NULL AND u.dsa_partner_id IS NULL AND u.dealer_id IS NULL ORDER BY u.name");
+            WHERE e.id IS NULL AND u.deleted_at IS NULL AND u.dsa_partner_id IS NULL AND u.dealer_id IS NULL" . Auth::hideSuperSql('u.id') . " ORDER BY u.name");
     }
 
     /** Links an EXISTING login (e.g. the Super Admin created by the installer) to this employee profile. Roles are unchanged. */

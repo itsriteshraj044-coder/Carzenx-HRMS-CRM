@@ -39,7 +39,7 @@ $crumbs = $crumbs ?? [];
     <button class="btn-icon lg:hidden" data-drawer-close aria-label="Close menu"><?= icon('x', 'h-5 w-5') ?></button>
   </div>
   <div class="px-5 pb-2 text-[0.7rem] font-semibold uppercase tracking-[0.12em] text-ink-400">Business Suite</div>
-  <nav class="scrollbar-thin flex-1 overflow-y-auto px-3 pb-6">
+  <nav id="sidebar-nav" class="scrollbar-thin flex-1 overflow-y-auto px-3 pb-6">
     <?php foreach ($sections as $section => $items): ?>
       <div class="nav-section"><?= e($section) ?></div>
       <?php foreach ($items as $it): ?>
@@ -49,6 +49,7 @@ $crumbs = $crumbs ?? [];
       <?php endforeach; ?>
     <?php endforeach; ?>
   </nav>
+  <script src="<?= e(asset('js/nav-scroll.js')) ?>"></script>
   <div class="border-t border-ink-100 p-3 dark:border-ink-800">
     <a href="<?= e(url('/account')) ?>" class="flex items-center gap-3 rounded-lg p-2 hover:bg-ink-50 dark:hover:bg-ink-800">
       <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-brand-700 text-xs font-bold text-white"><?= e(initials($u['name'] ?? '')) ?></span>
